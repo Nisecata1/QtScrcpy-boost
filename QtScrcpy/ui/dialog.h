@@ -14,6 +14,7 @@
 
 #include "adbprocess.h"
 #include "config.h"
+#include "keymapdiscovery.h"
 #include "../QtScrcpyCore/include/QtScrcpyCore.h"
 #include "audio/audiooutput.h"
 
@@ -29,6 +30,8 @@ class QComboBox;
 class QGroupBox;
 class QKeySequenceEdit;
 class QLabel;
+class QLineEdit;
+class QPushButton;
 class QSpinBox;
 class QToolButton;
 class QWidget;
@@ -70,6 +73,11 @@ private slots:
     void on_stopAllServerBtn_clicked();
     void on_refreshGameScriptBtn_clicked();
     void on_applyScriptBtn_clicked();
+    void onSelectKeyMapPathClicked();
+    void onResetKeyMapPathClicked();
+    void onOpenKeyMapPathClicked();
+    void onKeyMapRecursiveToggled(bool checked);
+    void onNewKeyMapScriptClicked();
     void on_recordScreenCheck_clicked(bool checked);
     void on_localTextInputCheck_toggled(bool checked);
     void on_localTextInputShortcutEdit_keySequenceChanged(const QKeySequence &keySequence);
@@ -105,6 +113,14 @@ private:
     void delayMs(int ms);
     QString getGameScript(const QString &fileName);
     QString getGameScriptPath(const QString &fileName) const;
+    KeyMapDiscovery::KeyMapDirectoryResolution resolveKeyMapDirectory() const;
+    QString currentKeyMapPath() const;
+    QString currentGameScriptDisplayName() const;
+    QString currentGameScriptPath() const;
+    QString readGameScriptFile(const QString &scriptFilePath);
+    void updateKeyMapPathUi(const KeyMapDiscovery::KeyMapDirectoryResolution &resolution);
+    void selectGameScriptByPath(const QString &scriptFilePath);
+    QString buildKeyMapPathToolTip() const;
     void slotActivated(QSystemTrayIcon::ActivationReason reason);
     int findDeviceFromeSerialBox(bool wifi);
     quint32 getBitRate();
@@ -164,6 +180,13 @@ private:
     QComboBox *m_themeModeBox = nullptr;
     QGroupBox *m_gameFeatureGroup = nullptr;
     QGroupBox *m_gameDeviceConfigGroup = nullptr;
+    QLineEdit *m_keyMapPathEdit = nullptr;
+    QPushButton *m_selectKeyMapPathBtn = nullptr;
+    QPushButton *m_resetKeyMapPathBtn = nullptr;
+    QPushButton *m_openKeyMapPathBtn = nullptr;
+    QCheckBox *m_keyMapRecursiveCheck = nullptr;
+    QPushButton *m_newKeyMapScriptBtn = nullptr;
+    QString m_customKeyMapPath;
     QLabel *m_gameSelectedDeviceSerialValue = nullptr;
     QKeySequenceEdit *m_keymapEditorShortcutEdit = nullptr;
     QKeySequenceEdit *m_gameMouseLockShortcutEdit = nullptr;

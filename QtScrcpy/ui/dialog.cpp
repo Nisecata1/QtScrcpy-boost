@@ -1,4 +1,5 @@
 ﻿#include <QDebug>
+#include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QKeyEvent>
@@ -16,14 +17,19 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include "config.h"
+#include "keymapdiscovery.h"
+#include "keymapeditor/keymapeditordocument.h"
 #include "thememanager.h"
 #include "dialog.h"
 #include "ui_dialog.h"
@@ -33,8 +39,6 @@
 #ifdef Q_OS_WIN32
 #include "../util/winutils.h"
 #endif
-
-QString s_keyMapPath = "";
 
 namespace {
 void setComboAndLineEditToolTip(QComboBox *comboBox, const QString &toolTip)
@@ -68,18 +72,6 @@ QKeySequence defaultGameMouseLockShortcut()
 {
     return normalizeSingleShortcut(QKeySequence(Qt::Key_QuoteLeft));
 }
-}
-
-const QString &getKeyMapPath()
-{
-    if (s_keyMapPath.isEmpty()) {
-        s_keyMapPath = QString::fromLocal8Bit(qgetenv("QTSCRCPY_KEYMAP_PATH"));
-        QFileInfo fileInfo(s_keyMapPath);
-        if (s_keyMapPath.isEmpty() || !fileInfo.isDir()) {
-            s_keyMapPath = QCoreApplication::applicationDirPath() + "/keymap";
-        }
-    }
-    return s_keyMapPath;
 }
 
 Dialog::Dialog(QWidget *parent) : QWidget(parent), ui(new Ui::Widget)
@@ -370,9 +362,57 @@ void Dialog::initGameFeatureUi()
     groupLayout->setContentsMargins(5, 5, 5, 5);
     groupLayout->setSpacing(4);
 
+    auto *keyMapPathWidget = new QWidget(m_gameFeatureGroup);
+    auto *keyMapPathLayout = new QHBoxLayout(keyMapPathWidget);
+    keyMapPathLayout->setContentsMargins(0, 0, 0, 0);
+    keyMapPathLayout->setSpacing(4);
+
+    auto *keyMapPathLabel = new QLabel(tr("脚本目录："), keyMapPathWidget);
+    m_keyMapPathEdit = new QLineEdit(keyMapPathWidget);
+    m_keyMapPathEdit->setObjectName(QStringLiteral("keyMapPathEdit"));
+    m_keyMapPathEdit->setReadOnly(true);
+    m_keyMapPathEdit->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
+    m_keyMapPathEdit->setPlaceholderText(tr("默认脚本目录"));
+    keyMapPathLabel->setBuddy(m_keyMapPathEdit);
+
+    m_selectKeyMapPathBtn = new QPushButton(tr("选择目录"), keyMapPathWidget);
+    m_selectKeyMapPathBtn->setObjectName(QStringLiteral("selectKeyMapPathBtn"));
+    m_selectKeyMapPathBtn->setAutoDefault(false);
+
+    m_resetKeyMapPathBtn = new QPushButton(tr("恢复默认"), keyMapPathWidget);
+    m_resetKeyMapPathBtn->setObjectName(QStringLiteral("resetKeyMapPathBtn"));
+    m_resetKeyMapPathBtn->setAutoDefault(false);
+    m_resetKeyMapPathBtn->setEnabled(false);
+
+    m_openKeyMapPathBtn = new QPushButton(tr("打开目录"), keyMapPathWidget);
+    m_openKeyMapPathBtn->setObjectName(QStringLiteral("openKeyMapPathBtn"));
+    m_openKeyMapPathBtn->setAutoDefault(false);
+
+    keyMapPathLayout->addWidget(keyMapPathLabel);
+    keyMapPathLayout->addWidget(m_keyMapPathEdit, 1);
+    keyMapPathLayout->addWidget(m_selectKeyMapPathBtn);
+    keyMapPathLayout->addWidget(m_resetKeyMapPathBtn);
+    keyMapPathLayout->addWidget(m_openKeyMapPathBtn);
+    groupLayout->addWidget(keyMapPathWidget);
+
     if (configLayout && ui->configWidget4) {
         configLayout->removeWidget(ui->configWidget4);
         ui->configWidget4->setParent(m_gameFeatureGroup);
+        m_keyMapRecursiveCheck = new QCheckBox(tr("包含子目录"), ui->configWidget4);
+        m_keyMapRecursiveCheck->setObjectName(QStringLiteral("keyMapRecursiveCheck"));
+        m_keyMapRecursiveCheck->setChecked(true);
+        if (auto *scriptRowLayout = qobject_cast<QHBoxLayout *>(ui->configWidget4->layout())) {
+            const int refreshBtnIndex = scriptRowLayout->indexOf(ui->refreshGameScriptBtn);
+            if (refreshBtnIndex >= 0) {
+                scriptRowLayout->insertWidget(refreshBtnIndex, m_keyMapRecursiveCheck);
+            } else {
+                scriptRowLayout->addWidget(m_keyMapRecursiveCheck);
+            }
+            m_newKeyMapScriptBtn = new QPushButton(tr("新建脚本"), ui->configWidget4);
+            m_newKeyMapScriptBtn->setObjectName(QStringLiteral("newKeyMapScriptBtn"));
+            m_newKeyMapScriptBtn->setAutoDefault(false);
+            scriptRowLayout->addWidget(m_newKeyMapScriptBtn);
+        }
         groupLayout->addWidget(ui->configWidget4);
     }
 
@@ -435,6 +475,26 @@ void Dialog::initGameFeatureUi()
 
     groupLayout->addWidget(m_gameDeviceConfigGroup);
 
+    if (m_selectKeyMapPathBtn) {
+        connect(m_selectKeyMapPathBtn, &QPushButton::clicked,
+                this, &Dialog::onSelectKeyMapPathClicked);
+    }
+    if (m_resetKeyMapPathBtn) {
+        connect(m_resetKeyMapPathBtn, &QPushButton::clicked,
+                this, &Dialog::onResetKeyMapPathClicked);
+    }
+    if (m_openKeyMapPathBtn) {
+        connect(m_openKeyMapPathBtn, &QPushButton::clicked,
+                this, &Dialog::onOpenKeyMapPathClicked);
+    }
+    if (m_keyMapRecursiveCheck) {
+        connect(m_keyMapRecursiveCheck, &QCheckBox::toggled,
+                this, &Dialog::onKeyMapRecursiveToggled);
+    }
+    if (m_newKeyMapScriptBtn) {
+        connect(m_newKeyMapScriptBtn, &QPushButton::clicked,
+                this, &Dialog::onNewKeyMapScriptClicked);
+    }
     connect(m_keymapEditorShortcutEdit, &QKeySequenceEdit::keySequenceChanged,
             this, &Dialog::on_keymapEditorShortcutEdit_keySequenceChanged);
     connect(m_gameMouseLockShortcutEdit, &QKeySequenceEdit::keySequenceChanged,
@@ -586,8 +646,23 @@ void Dialog::initControlToolTips()
     ui->localTextInputCheck->setToolTip(localTextInputToolTip);
     ui->openAppFolderBtn->setToolTip(tr("打开当前 QtScrcpy 可执行文件所在目录。"));
     ui->gameBox->setToolTip(gameScriptToolTip);
-    ui->refreshGameScriptBtn->setToolTip(tr("重新扫描 keymap 目录里的脚本文件并刷新列表。"));
+    ui->refreshGameScriptBtn->setToolTip(tr("重新扫描当前脚本目录里的 .json 映射文件并刷新列表。"));
     ui->applyScriptBtn->setToolTip(tr("将当前选中的脚本立即应用到已连接设备和已打开的视频窗口。"));
+    if (m_selectKeyMapPathBtn) {
+        m_selectKeyMapPathBtn->setToolTip(tr("选择一个自定义文件夹用于检索 .json 键位映射脚本。"));
+    }
+    if (m_resetKeyMapPathBtn) {
+        m_resetKeyMapPathBtn->setToolTip(tr("清除自定义脚本目录并恢复默认 keymap 检索目录。"));
+    }
+    if (m_openKeyMapPathBtn) {
+        m_openKeyMapPathBtn->setToolTip(tr("在文件管理器中打开当前生效的键位脚本目录。"));
+    }
+    if (m_keyMapRecursiveCheck) {
+        m_keyMapRecursiveCheck->setToolTip(tr("开启后会递归检索当前脚本目录及其所有子目录中的 .json 文件；关闭后仅检索当前目录顶层文件。"));
+    }
+    if (m_newKeyMapScriptBtn) {
+        m_newKeyMapScriptBtn->setToolTip(tr("在当前脚本目录创建一份新的空白 .json 键位脚本文件，之后可通过热键在视频窗口里可视化编辑所有按键。"));
+    }
     ui->fpsCheck->setToolTip(tr("在视频窗口显示实时帧率信息。只影响窗口显示，不改变采集帧率。"));
     ui->bitrateCheck->setToolTip(tr("在视频窗口显示实时接收码率信息。只影响窗口显示，不改变采集参数，也不是目标编码码率配置。"));
     ui->notDisplayCheck->setToolTip(tr("连接后不显示设备画面，只保留后台会话。通常配合录屏使用；未设置录屏目录时不会允许勾选。"));
@@ -634,6 +709,9 @@ void Dialog::initControlToolTips()
 void Dialog::refreshControlToolTips()
 {
     ui->recordPathEdt->setToolTip(buildRecordPathToolTip());
+    if (m_keyMapPathEdit) {
+        m_keyMapPathEdit->setToolTip(buildKeyMapPathToolTip());
+    }
     ui->localTextInputShortcutEdit->setToolTip(buildLocalTextInputShortcutToolTip());
     if (m_keymapEditorShortcutEdit) {
         m_keymapEditorShortcutEdit->setToolTip(buildKeymapEditorShortcutToolTip());
@@ -690,6 +768,21 @@ QString Dialog::buildRecordPathToolTip() const
     toolTip += path.isEmpty()
         ? tr("\n当前路径：未设置。")
         : tr("\n当前路径：%1").arg(path);
+    return toolTip;
+}
+
+QString Dialog::buildKeyMapPathToolTip() const
+{
+    const KeyMapDiscovery::KeyMapDirectoryResolution resolution = resolveKeyMapDirectory();
+    QString toolTip = tr("显示当前用于检索 .json 键位脚本的目录。");
+    if (resolution.usingCustomPath) {
+        toolTip += tr("\n来源：用户自定义目录。");
+    } else if (resolution.customPathMissing) {
+        toolTip += tr("\n来源：自定义目录无效（%1），已回退到默认目录。").arg(QDir::toNativeSeparators(m_customKeyMapPath));
+    } else {
+        toolTip += tr("\n来源：默认目录。");
+    }
+    toolTip += tr("\n生效路径：%1").arg(QDir::toNativeSeparators(resolution.effectivePath));
     return toolTip;
 }
 
@@ -1029,6 +1122,12 @@ void Dialog::updateBootConfig(bool toView)
         ui->maxSizeBox->setCurrentIndex(config.maxSizeIndex);
         ui->formatBox->setCurrentIndex(config.recordFormatIndex);
         ui->recordPathEdt->setText(config.recordPath);
+        m_customKeyMapPath = config.keyMapPath.trimmed();
+        if (m_keyMapRecursiveCheck) {
+            const QSignalBlocker recursiveBlocker(m_keyMapRecursiveCheck);
+            m_keyMapRecursiveCheck->setChecked(config.keyMapRecursive);
+        }
+        on_refreshGameScriptBtn_clicked();
         ui->lockOrientationBox->setCurrentIndex(config.lockOrientationIndex);
         ui->localTextInputCheck->setChecked(config.localTextInputEnabled);
         ui->localTextInputShortcutEdit->setKeySequence(QKeySequence::fromString(config.localTextInputShortcut, QKeySequence::PortableText));
@@ -1080,6 +1179,8 @@ void Dialog::updateBootConfig(bool toView)
         config.maxSizeIndex = ui->maxSizeBox->currentIndex();
         config.recordFormatIndex = ui->formatBox->currentIndex();
         config.recordPath = ui->recordPathEdt->text();
+        config.keyMapPath = m_customKeyMapPath.trimmed();
+        config.keyMapRecursive = m_keyMapRecursiveCheck ? m_keyMapRecursiveCheck->isChecked() : true;
         config.lockOrientationIndex = ui->lockOrientationBox->currentIndex();
         config.localTextInputEnabled = ui->localTextInputCheck->isChecked();
         config.localTextInputShortcut = ui->localTextInputShortcutEdit->keySequence().toString(QKeySequence::PortableText);
@@ -1141,29 +1242,103 @@ void Dialog::delayMs(int ms)
     }
 }
 
-QString Dialog::getGameScript(const QString &fileName)
+KeyMapDiscovery::KeyMapDirectoryResolution Dialog::resolveKeyMapDirectory() const
 {
-    if (fileName.isEmpty()) {
+    return KeyMapDiscovery::resolveDirectory(
+        m_customKeyMapPath,
+        QCoreApplication::applicationDirPath(),
+        QString::fromLocal8Bit(qgetenv("QTSCRCPY_KEYMAP_PATH")),
+        QDir::currentPath());
+}
+
+QString Dialog::currentKeyMapPath() const
+{
+    return resolveKeyMapDirectory().effectivePath;
+}
+
+QString Dialog::currentGameScriptDisplayName() const
+{
+    return ui->gameBox->currentText().trimmed();
+}
+
+QString Dialog::currentGameScriptPath() const
+{
+    const QString storedPath = ui->gameBox->currentData(Qt::UserRole).toString().trimmed();
+    if (!storedPath.isEmpty()) {
+        return storedPath;
+    }
+    return getGameScriptPath(currentGameScriptDisplayName());
+}
+
+QString Dialog::readGameScriptFile(const QString &scriptFilePath)
+{
+    if (scriptFilePath.trimmed().isEmpty()) {
         return "";
     }
 
-    QFile loadFile(getGameScriptPath(fileName));
+    QFile loadFile(scriptFilePath);
     if (!loadFile.open(QIODevice::ReadOnly)) {
-        outLog("open file failed:" + fileName, true);
+        outLog("open file failed:" + scriptFilePath, true);
         return "";
     }
 
-    QString ret = loadFile.readAll();
+    const QString ret = QString::fromUtf8(loadFile.readAll());
     loadFile.close();
     return ret;
 }
 
+void Dialog::updateKeyMapPathUi(const KeyMapDiscovery::KeyMapDirectoryResolution &resolution)
+{
+    if (m_keyMapPathEdit) {
+        m_keyMapPathEdit->setText(QDir::toNativeSeparators(resolution.effectivePath));
+    }
+    if (m_resetKeyMapPathBtn) {
+        m_resetKeyMapPathBtn->setEnabled(!m_customKeyMapPath.trimmed().isEmpty());
+    }
+    for (auto it = m_videoForms.begin(); it != m_videoForms.end();) {
+        if (it.value().isNull()) {
+            it = m_videoForms.erase(it);
+            continue;
+        }
+        it.value()->setDefaultKeymapDirectory(resolution.effectivePath);
+        ++it;
+    }
+}
+
+void Dialog::selectGameScriptByPath(const QString &scriptFilePath)
+{
+    const QString cleanedTarget = QDir::cleanPath(scriptFilePath.trimmed());
+    if (cleanedTarget.isEmpty()) {
+        return;
+    }
+
+    for (int i = 0; i < ui->gameBox->count(); ++i) {
+        const QString candidate = QDir::cleanPath(ui->gameBox->itemData(i, Qt::UserRole).toString().trimmed());
+#ifdef Q_OS_WIN
+        if (QString::compare(candidate, cleanedTarget, Qt::CaseInsensitive) == 0) {
+            ui->gameBox->setCurrentIndex(i);
+            return;
+        }
+#else
+        if (candidate == cleanedTarget) {
+            ui->gameBox->setCurrentIndex(i);
+            return;
+        }
+#endif
+    }
+}
+
+QString Dialog::getGameScript(const QString &fileName)
+{
+    return readGameScriptFile(getGameScriptPath(fileName));
+}
+
 QString Dialog::getGameScriptPath(const QString &fileName) const
 {
-    if (fileName.isEmpty()) {
+    if (fileName.trimmed().isEmpty()) {
         return QString();
     }
-    return getKeyMapPath() + "/" + fileName;
+    return QDir::cleanPath(QDir(currentKeyMapPath()).filePath(fileName));
 }
 
 void Dialog::slotActivated(QSystemTrayIcon::ActivationReason reason)
@@ -1371,16 +1546,23 @@ void Dialog::onDeviceConnected(bool success, const QString &serial, const QStrin
     videoForm->setLocalTextInputConfig(ui->localTextInputCheck->isChecked(), ui->localTextInputShortcutEdit->keySequence());
     videoForm->setKeymapEditorShortcut(currentKeymapEditorShortcut());
     videoForm->setGameMouseLockShortcut(currentGameMouseLockShortcut());
+    videoForm->setDefaultKeymapDirectory(currentKeyMapPath());
     const bool showVideoForm = !ui->notDisplayCheck->isChecked();
     QPointer<VideoForm> formPtr(videoForm);
     connect(videoForm, &VideoForm::restartServiceRequested, this, &Dialog::onRestartDeviceRequested);
+    connect(videoForm, &VideoForm::scriptFileSaved, this, [this](const QString &savedFilePath) {
+        on_refreshGameScriptBtn_clicked();
+        selectGameScriptByPath(savedFilePath);
+    });
     connect(videoForm, &QObject::destroyed, this, [this, serial, rawForm = videoForm]() {
         if (m_videoForms.value(serial).data() == rawForm) {
             m_videoForms.remove(serial);
         }
     });
     m_videoForms.insert(serial, videoForm);
-    updateVideoFormScriptBinding(serial, getGameScriptPath(ui->gameBox->currentText()), ui->gameBox->currentText(), getGameScript(ui->gameBox->currentText()));
+    const QString scriptDisplayName = currentGameScriptDisplayName();
+    const QString scriptFilePath = currentGameScriptPath();
+    updateVideoFormScriptBinding(serial, scriptFilePath, scriptDisplayName, readGameScriptFile(scriptFilePath));
 
     auto device = qsc::IDeviceManage::getInstance().getDevice(serial);
     if (!device) {
@@ -1559,20 +1741,61 @@ void Dialog::on_stopAllServerBtn_clicked()
 
 void Dialog::on_refreshGameScriptBtn_clicked()
 {
+    const QString previousPath = currentGameScriptPath();
+    const QString previousDisplay = currentGameScriptDisplayName();
+
+    const KeyMapDiscovery::KeyMapDirectoryResolution resolution = resolveKeyMapDirectory();
+    updateKeyMapPathUi(resolution);
+    if (resolution.customPathMissing) {
+        outLog(QString("custom keymap directory not found (%1), fallback to default: %2")
+                   .arg(QDir::toNativeSeparators(m_customKeyMapPath),
+                        QDir::toNativeSeparators(resolution.effectivePath)),
+               true);
+    }
+
     ui->gameBox->clear();
-    QDir dir(getKeyMapPath());
-    if (!dir.exists()) {
-        outLog("keymap directory not find", true);
+    if (!QFileInfo(resolution.effectivePath).isDir()) {
+        outLog(QString("keymap directory not found: %1").arg(QDir::toNativeSeparators(resolution.effectivePath)), true);
+        refreshControlToolTips();
         return;
     }
-    dir.setFilter(QDir::Files | QDir::NoSymLinks);
-    QFileInfoList list = dir.entryInfoList();
-    QFileInfo fileInfo;
-    int size = list.size();
-    for (int i = 0; i < size; ++i) {
-        fileInfo = list.at(i);
-        ui->gameBox->addItem(fileInfo.fileName());
+
+    const bool recursive = m_keyMapRecursiveCheck ? m_keyMapRecursiveCheck->isChecked() : true;
+    const QVector<KeyMapDiscovery::KeyMapScriptEntry> entries =
+        KeyMapDiscovery::scanScripts(resolution.effectivePath, recursive);
+
+    for (int i = 0; i < entries.size(); ++i) {
+        const KeyMapDiscovery::KeyMapScriptEntry &entry = entries.at(i);
+        const int idx = ui->gameBox->count();
+        ui->gameBox->addItem(entry.displayName, entry.absolutePath);
+        ui->gameBox->setItemData(idx, QDir::toNativeSeparators(entry.absolutePath), Qt::ToolTipRole);
     }
+
+    if (!previousPath.isEmpty()) {
+        int matchedIndex = -1;
+        for (int i = 0; i < ui->gameBox->count(); ++i) {
+            const QString candidatePath = ui->gameBox->itemData(i, Qt::UserRole).toString();
+#ifdef Q_OS_WIN
+            if (QString::compare(candidatePath, previousPath, Qt::CaseInsensitive) == 0) {
+                matchedIndex = i;
+                break;
+            }
+#else
+            if (candidatePath == previousPath) {
+                matchedIndex = i;
+                break;
+            }
+#endif
+        }
+        if (matchedIndex < 0 && !previousDisplay.isEmpty()) {
+            matchedIndex = ui->gameBox->findText(previousDisplay);
+        }
+        if (matchedIndex >= 0) {
+            ui->gameBox->setCurrentIndex(matchedIndex);
+        }
+    }
+
+    refreshControlToolTips();
 }
 
 void Dialog::on_applyScriptBtn_clicked()
@@ -1583,9 +1806,132 @@ void Dialog::on_applyScriptBtn_clicked()
         return;
     }
 
-    const QString scriptJson = getGameScript(ui->gameBox->currentText());
+    const QString scriptDisplayName = currentGameScriptDisplayName();
+    const QString scriptFilePath = currentGameScriptPath();
+    const QString scriptJson = readGameScriptFile(scriptFilePath);
     device->updateScript(scriptJson);
-    updateVideoFormScriptBinding(curSerial, getGameScriptPath(ui->gameBox->currentText()), ui->gameBox->currentText(), scriptJson);
+    updateVideoFormScriptBinding(curSerial, scriptFilePath, scriptDisplayName, scriptJson);
+}
+
+void Dialog::onSelectKeyMapPathClicked()
+{
+    const QString currentDir = currentKeyMapPath();
+    const QString initialDir = QFileInfo(currentDir).isDir() ? currentDir : QCoreApplication::applicationDirPath();
+    const QFileDialog::Options options = QFileDialog::DontResolveSymlinks | QFileDialog::ShowDirsOnly;
+    const QString directory = QFileDialog::getExistingDirectory(this, tr("选择脚本目录"), initialDir, options).trimmed();
+    if (directory.isEmpty()) {
+        return;
+    }
+
+    m_customKeyMapPath = QDir::cleanPath(directory);
+    updateBootConfig(false);
+    on_refreshGameScriptBtn_clicked();
+}
+
+void Dialog::onResetKeyMapPathClicked()
+{
+    if (m_customKeyMapPath.trimmed().isEmpty()) {
+        on_refreshGameScriptBtn_clicked();
+        return;
+    }
+
+    m_customKeyMapPath.clear();
+    updateBootConfig(false);
+    on_refreshGameScriptBtn_clicked();
+}
+
+void Dialog::onOpenKeyMapPathClicked()
+{
+    const QString keyMapDir = currentKeyMapPath();
+    if (!QFileInfo(keyMapDir).isDir()) {
+        outLog(QString("keymap directory not found: %1").arg(QDir::toNativeSeparators(keyMapDir)), true);
+        QMessageBox::warning(this, tr("打开脚本目录"), tr("当前键位脚本目录不存在：\n%1").arg(QDir::toNativeSeparators(keyMapDir)));
+        return;
+    }
+
+    if (QDesktopServices::openUrl(QUrl::fromLocalFile(keyMapDir))) {
+        outLog(QString("open keymap folder: %1").arg(QDir::toNativeSeparators(keyMapDir)));
+        return;
+    }
+
+    outLog(QString("could not open keymap folder: %1").arg(QDir::toNativeSeparators(keyMapDir)), true);
+    QMessageBox::warning(this, tr("打开脚本目录"), tr("无法打开键位脚本目录：\n%1").arg(QDir::toNativeSeparators(keyMapDir)));
+}
+
+void Dialog::onKeyMapRecursiveToggled(bool checked)
+{
+    Q_UNUSED(checked);
+    updateBootConfig(false);
+    on_refreshGameScriptBtn_clicked();
+}
+
+void Dialog::onNewKeyMapScriptClicked()
+{
+    bool ok = false;
+    QString rawName = QInputDialog::getText(
+        this,
+        tr("新建键位脚本"),
+        tr("请输入新脚本文件名（将保存在当前脚本目录）："),
+        QLineEdit::Normal,
+        QStringLiteral("new_keymap"),
+        &ok).trimmed();
+    if (!ok) {
+        return;
+    }
+
+    if (rawName.isEmpty()) {
+        QMessageBox::warning(this, tr("新建键位脚本"), tr("脚本文件名不能为空。"));
+        return;
+    }
+
+    const QString forbiddenChars = QStringLiteral("\\/:*?\"<>|");
+    bool hasInvalidName = rawName.contains(QStringLiteral(".."));
+    for (int i = 0; i < forbiddenChars.size() && !hasInvalidName; ++i) {
+        if (rawName.contains(forbiddenChars.at(i))) {
+            hasInvalidName = true;
+        }
+    }
+    if (hasInvalidName) {
+        QMessageBox::warning(this, tr("新建键位脚本"), tr("脚本文件名不能包含路径分隔符或非法字符。"));
+        return;
+    }
+
+    if (!rawName.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+        rawName += QStringLiteral(".json");
+    }
+
+    const QString targetDir = currentKeyMapPath();
+    if (!QDir().mkpath(targetDir)) {
+        QMessageBox::warning(this, tr("新建键位脚本"), tr("无法创建脚本目录：\n%1").arg(QDir::toNativeSeparators(targetDir)));
+        return;
+    }
+
+    const QString targetPath = QDir::cleanPath(QDir(targetDir).filePath(rawName));
+    if (QFileInfo::exists(targetPath)) {
+        const QMessageBox::StandardButton overwriteChoice = QMessageBox::question(
+            this,
+            tr("新建键位脚本"),
+            tr("目标文件已存在，是否覆盖为一个新的空白键位脚本？\n%1").arg(QDir::toNativeSeparators(targetPath)),
+            QMessageBox::Yes | QMessageBox::Cancel,
+            QMessageBox::Cancel);
+        if (overwriteChoice != QMessageBox::Yes) {
+            return;
+        }
+    }
+
+    const QString templateJson = KeymapEditorDocument::createEmptyTemplateJson();
+    const QByteArray encoded = templateJson.toUtf8();
+    QSaveFile saveFile(targetPath);
+    if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || saveFile.write(encoded) != encoded.size()
+        || !saveFile.commit()) {
+        QMessageBox::warning(this, tr("新建键位脚本"), tr("无法创建脚本文件：\n%1").arg(saveFile.errorString()));
+        return;
+    }
+
+    on_refreshGameScriptBtn_clicked();
+    selectGameScriptByPath(targetPath);
+    outLog(QString("created keymap script: %1").arg(QDir::toNativeSeparators(targetPath)));
 }
 
 void Dialog::on_recordScreenCheck_clicked(bool checked)
@@ -1797,7 +2143,7 @@ qsc::DeviceParams Dialog::buildDeviceParams(const QString &serial)
     params.serverLocalPath = getServerPath();
     params.serverRemotePath = Config::getInstance().getServerPath();
     params.pushFilePath = Config::getInstance().getPushFilePath();
-    params.gameScript = getGameScript(ui->gameBox->currentText());
+    params.gameScript = readGameScriptFile(currentGameScriptPath());
     params.logLevel = Config::getInstance().getLogLevel();
     params.codecOptions = Config::getInstance().getCodecOptions();
     params.codecName = Config::getInstance().getCodecName();

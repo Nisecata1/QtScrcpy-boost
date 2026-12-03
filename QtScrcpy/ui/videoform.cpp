@@ -1,7 +1,9 @@
 // #include <QDesktopWidget>
 #include <QCursor>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLabel>
@@ -13,6 +15,7 @@
 #include <QRegularExpression>
 #include <QHostAddress>
 #include <QLineEdit>
+#include <QSaveFile>
 #include <QSettings>
 #include <QScreen>
 #include <QShortcut>
@@ -759,6 +762,11 @@ void VideoForm::setScriptBinding(const QString &filePath, const QString &display
     }
 }
 
+void VideoForm::setDefaultKeymapDirectory(const QString &directory)
+{
+    m_defaultKeymapDirectory = QDir::cleanPath(directory.trimmed());
+}
+
 void VideoForm::bindDeviceRecordingState()
 {
     if (m_boundDevice) {
@@ -1011,6 +1019,14 @@ void VideoForm::ensureKeymapEditorUi()
                 m_keymapEditorPanel->setSelectedNodeId(nodeId);
             }
         });
+        connect(m_keymapEditorOverlay, &KeymapEditorOverlay::multiStepSelected, this, [this](int nodeId, int stepIndex) {
+            if (m_keymapEditorPanel) {
+                if (m_keymapEditorPanel->selectedNodeId() != nodeId) {
+                    m_keymapEditorPanel->setSelectedNodeId(nodeId);
+                }
+                m_keymapEditorPanel->selectMultiStepIndex(stepIndex);
+            }
+        });
     }
 
     if (!m_keymapEditorPanel) {
@@ -1023,6 +1039,9 @@ void VideoForm::ensureKeymapEditorUi()
         });
         connect(m_keymapEditorPanel, &KeymapEditorPanel::saveRequested, this, [this]() {
             saveAndApplyKeymapEditor();
+        });
+        connect(m_keymapEditorPanel, &KeymapEditorPanel::saveAsRequested, this, [this]() {
+            saveAsAndApplyKeymapEditor();
         });
         connect(m_keymapEditorPanel, &KeymapEditorPanel::discardRequested, this, [this]() {
             shutdownKeymapEditor(false);
@@ -1053,9 +1072,9 @@ void VideoForm::positionKeymapEditorUi()
 
 QRect VideoForm::defaultKeymapEditorPanelGeometry() const
 {
-    const int panelWidth = 340;
+    const int panelWidth = 380;
     const int panelMargin = 14;
-    const int panelHeight = qMax(320, height() - panelMargin * 2);
+    const int panelHeight = qMax(360, height() - panelMargin * 2);
 
     QRect desired(frameGeometry().right() + panelMargin + 1,
                   frameGeometry().top() + panelMargin,
@@ -1074,11 +1093,11 @@ QRect VideoForm::normalizeKeymapEditorPanelGeometry(const QRect &requested) cons
     QRect normalized = requested;
     normalized.setWidth(qMin(normalized.width(), available.width()));
     normalized.setHeight(qMin(normalized.height(), available.height()));
-    if (normalized.width() < 320) {
-        normalized.setWidth(qMin(320, available.width()));
+    if (normalized.width() < 340) {
+        normalized.setWidth(qMin(340, available.width()));
     }
-    if (normalized.height() < 320) {
-        normalized.setHeight(qMin(320, available.height()));
+    if (normalized.height() < 360) {
+        normalized.setHeight(qMin(360, available.height()));
     }
 
     if (normalized.left() < available.left()) {
@@ -1192,8 +1211,51 @@ void VideoForm::enterKeymapEditor()
     }
 
     if (m_scriptFilePath.trimmed().isEmpty() || scriptJson.trimmed().isEmpty()) {
-        QMessageBox::warning(this, tr("keymap editor"), tr("No applied script is bound to this window."));
-        return;
+        const QMessageBox::StandardButton choice = QMessageBox::question(
+            this,
+            tr("keymap editor"),
+            tr("当前视频窗口尚未绑定有效脚本。是否立即新建一份空白键位脚本并开始编辑？"),
+            QMessageBox::Yes | QMessageBox::Cancel,
+            QMessageBox::Yes);
+        if (choice != QMessageBox::Yes) {
+            return;
+        }
+
+        const QString baseDir = QFileInfo(m_defaultKeymapDirectory).isDir()
+            ? m_defaultKeymapDirectory
+            : QCoreApplication::applicationDirPath();
+        const QString suggestedPath = QDir(baseDir).filePath(QStringLiteral("new_keymap.json"));
+        QString targetPath = QFileDialog::getSaveFileName(
+            this,
+            tr("新建键位脚本"),
+            suggestedPath,
+            tr("Keymap JSON (*.json);;All Files (*.*)")).trimmed();
+        if (targetPath.isEmpty()) {
+            return;
+        }
+        if (!targetPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+            targetPath += QStringLiteral(".json");
+        }
+        targetPath = QDir::cleanPath(targetPath);
+
+        const QString blankJson = KeymapEditorDocument::createEmptyTemplateJson();
+        QSaveFile saveFile(targetPath);
+        const QByteArray encoded = blankJson.toUtf8();
+        if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || saveFile.write(encoded) != encoded.size()
+            || !saveFile.commit()) {
+            QMessageBox::warning(this, tr("keymap editor"), tr("Could not create script:\n%1").arg(saveFile.errorString()));
+            return;
+        }
+
+        const QString displayName = (QFileInfo(m_defaultKeymapDirectory).isDir()
+                                     && targetPath.startsWith(QDir::cleanPath(m_defaultKeymapDirectory) + QLatin1Char('/')))
+            ? QDir::fromNativeSeparators(QDir(m_defaultKeymapDirectory).relativeFilePath(targetPath))
+            : QFileInfo(targetPath).fileName();
+        scriptJson = blankJson;
+        setScriptBinding(targetPath, displayName, blankJson);
+        device->updateScript(blankJson);
+        emit scriptFileSaved(targetPath);
     }
 
     ensureKeymapEditorUi();
@@ -1266,6 +1328,71 @@ bool VideoForm::saveAndApplyKeymapEditor()
             << "serial=" << m_serial
             << "scriptFilePath=" << m_scriptFilePath;
     device->updateScript(m_lastAppliedScriptJson);
+    emit scriptFileSaved(m_scriptFilePath);
+    setKeymapEditorActive(false);
+    return true;
+}
+
+bool VideoForm::saveAsAndApplyKeymapEditor()
+{
+    if (!m_keymapEditorDocument || !m_keymapEditorDocument->hasLoadedDocument()) {
+        return false;
+    }
+
+    QString initialDir = QCoreApplication::applicationDirPath();
+    if (!m_scriptFilePath.trimmed().isEmpty()) {
+        initialDir = QFileInfo(m_scriptFilePath).absolutePath();
+    } else if (QFileInfo(m_defaultKeymapDirectory).isDir()) {
+        initialDir = m_defaultKeymapDirectory;
+    }
+    const QString suggestedPath = !m_scriptFilePath.trimmed().isEmpty()
+        ? m_scriptFilePath
+        : QDir(initialDir).filePath(QStringLiteral("new_keymap.json"));
+
+    QWidget *dialogParent = (m_keymapEditorPanel && m_keymapEditorPanel->isVisible())
+        ? static_cast<QWidget *>(m_keymapEditorPanel.data())
+        : static_cast<QWidget *>(this);
+    QString targetPath = QFileDialog::getSaveFileName(
+        dialogParent,
+        tr("脚本另存为"),
+        suggestedPath,
+        tr("Keymap JSON (*.json);;All Files (*.*)")).trimmed();
+    if (targetPath.isEmpty()) {
+        return false;
+    }
+    if (!targetPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+        targetPath += QStringLiteral(".json");
+    }
+    targetPath = QDir::cleanPath(targetPath);
+
+    const QString newDisplayName = (QFileInfo(m_defaultKeymapDirectory).isDir()
+                                    && targetPath.startsWith(QDir::cleanPath(m_defaultKeymapDirectory) + QLatin1Char('/')))
+        ? QDir::fromNativeSeparators(QDir(m_defaultKeymapDirectory).relativeFilePath(targetPath))
+        : QFileInfo(targetPath).fileName();
+
+    QString errorString;
+    if (!m_keymapEditorDocument->saveAs(targetPath, newDisplayName, &errorString)) {
+        QMessageBox::warning(this, tr("keymap editor"), tr("Could not save script:\n%1").arg(errorString));
+        return false;
+    }
+
+    auto device = qsc::IDeviceManage::getInstance().getDevice(m_serial);
+    if (!device) {
+        QMessageBox::warning(this, tr("keymap editor"), tr("Device is no longer available."));
+        return false;
+    }
+
+    m_scriptFilePath = targetPath;
+    m_scriptDisplayName = newDisplayName;
+    m_lastAppliedScriptJson = m_keymapEditorDocument->toJsonString();
+    qInfo() << "Keymap editor saved-as and applied:"
+            << "serial=" << m_serial
+            << "scriptFilePath=" << m_scriptFilePath;
+    device->updateScript(m_lastAppliedScriptJson);
+    if (m_keymapEditorPanel) {
+        m_keymapEditorPanel->setScriptDisplayName(m_scriptDisplayName);
+    }
+    emit scriptFileSaved(m_scriptFilePath);
     setKeymapEditorActive(false);
     return true;
 }

@@ -218,6 +218,8 @@ source_group(groupcontroller FILES ${QC_GROUP_CONTROLLER})
 set(QC_UTIL_SOURCES
     util/config.h
     util/config.cpp
+    util/keymapdiscovery.h
+    util/keymapdiscovery.cpp
     util/thememanager.h
     util/thememanager.cpp
     util/singleinstance.h

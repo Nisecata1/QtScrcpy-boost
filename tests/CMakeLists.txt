@@ -1,7 +1,13 @@
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Test Widgets Network)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test Widgets Network)
 
-add_executable(compatibility_tests compatibility_tests.cpp)
+add_executable(compatibility_tests
+    compatibility_tests.cpp
+    "${PROJECT_SOURCE_DIR}/QtScrcpy/util/keymapdiscovery.cpp"
+    "${PROJECT_SOURCE_DIR}/QtScrcpy/ui/keymapeditor/keymapkeycodec.cpp"
+    "${PROJECT_SOURCE_DIR}/QtScrcpy/ui/keymapeditor/keymapeditordocument.cpp"
+    "${PROJECT_SOURCE_DIR}/QtScrcpy/ui/keymapeditor/keymapeditordocument.h"
+)
 set_target_properties(compatibility_tests PROPERTIES
     AUTOMOC ON
     CXX_STANDARD 11
@@ -19,6 +25,8 @@ target_include_directories(compatibility_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/QtScrcpy/QtScrcpyCore/src/device/recorder"
     "${PROJECT_SOURCE_DIR}/QtScrcpy/QtScrcpyCore/src/device/server"
     "${PROJECT_SOURCE_DIR}/QtScrcpy/QtScrcpyCore/src/third_party/ffmpeg/include"
+    "${PROJECT_SOURCE_DIR}/QtScrcpy/util"
+    "${PROJECT_SOURCE_DIR}/QtScrcpy/ui/keymapeditor"
 )
 target_link_libraries(compatibility_tests PRIVATE
     QtScrcpyCore

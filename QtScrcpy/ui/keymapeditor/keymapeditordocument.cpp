@@ -10,22 +10,67 @@
 #include "keymapkeycodec.h"
 
 namespace {
+constexpr double kNormalizedPrecision = 1000000.0;
+constexpr double kDefaultSmallEyesX = 0.65;
+constexpr double kDefaultSmallEyesY = 0.35;
+
 QString primaryJsonKeyForNode(const QJsonObject &object)
 {
     return object.value(QStringLiteral("key")).toString();
 }
 
+double roundDecimal(double value)
+{
+    return std::round(value * kNormalizedPrecision) / kNormalizedPrecision;
+}
+
 double roundNormalizedComponent(double value)
 {
-    constexpr double kNormalizedPrecision = 1000000.0;
-    const double clamped = qBound(0.0, value, 1.0);
-    return std::round(clamped * kNormalizedPrecision) / kNormalizedPrecision;
+    return roundDecimal(qBound(0.0, value, 1.0));
 }
+
+QPointF readPosObject(const QJsonObject &parent, const QString &fieldName, const QPointF &fallback = QPointF(0.5, 0.5))
+{
+    if (!parent.contains(fieldName) || !parent.value(fieldName).isObject()) {
+        return fallback;
+    }
+    const QJsonObject pos = parent.value(fieldName).toObject();
+    return QPointF(pos.value(QStringLiteral("x")).toDouble(fallback.x()),
+                   pos.value(QStringLiteral("y")).toDouble(fallback.y()));
 }
+
+QJsonObject buildDefaultSmallEyesObject(const QPointF &pos)
+{
+    QJsonObject posObj;
+    posObj.insert(QStringLiteral("x"), roundNormalizedComponent(pos.x()));
+    posObj.insert(QStringLiteral("y"), roundNormalizedComponent(pos.y()));
+
+    QJsonObject smallEyes;
+    smallEyes.insert(QStringLiteral("type"), QStringLiteral("KMT_CLICK"));
+    smallEyes.insert(QStringLiteral("key"), QStringLiteral("Key_Alt"));
+    smallEyes.insert(QStringLiteral("pos"), posObj);
+    smallEyes.insert(QStringLiteral("switchMap"), false);
+    return smallEyes;
+}
+} // namespace
 
 KeymapEditorDocument::KeymapEditorDocument(QObject *parent)
     : QObject(parent)
 {
+}
+
+QString KeymapEditorDocument::createEmptyTemplateJson(const QString &switchKey)
+{
+    KeyMap::ActionType actionType = KeyMap::AT_INVALID;
+    int actionValue = Qt::Key_unknown;
+    const QString effectiveSwitchKey = KeymapKeyCodec::decodeJsonKey(switchKey.trimmed(), actionType, actionValue)
+        ? switchKey.trimmed()
+        : QStringLiteral("Key_QuoteLeft");
+
+    QJsonObject root;
+    root.insert(QStringLiteral("switchKey"), effectiveSwitchKey);
+    root.insert(QStringLiteral("keyMapNodes"), QJsonArray());
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
 }
 
 bool KeymapEditorDocument::loadFromJson(const QString &json, const QString &filePath, const QString &displayName, QString *errorString)
@@ -76,20 +121,21 @@ bool KeymapEditorDocument::loadFromJson(const QString &json, const QString &file
     m_dirty = false;
     emit documentReset();
     emit nodeListChanged();
+    emit switchKeyChanged(switchKey());
     emit dirtyChanged(false);
     return true;
 }
 
-bool KeymapEditorDocument::save(QString *errorString)
+bool KeymapEditorDocument::writeJsonToFile(const QString &targetPath, QString *errorString) const
 {
-    if (m_filePath.isEmpty()) {
+    if (targetPath.trimmed().isEmpty()) {
         if (errorString) {
             *errorString = QStringLiteral("Script file path is empty");
         }
         return false;
     }
 
-    QSaveFile saveFile(m_filePath);
+    QSaveFile saveFile(targetPath);
     if (!saveFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (errorString) {
             *errorString = saveFile.errorString();
@@ -112,6 +158,26 @@ bool KeymapEditorDocument::save(QString *errorString)
         return false;
     }
 
+    return true;
+}
+
+bool KeymapEditorDocument::save(QString *errorString)
+{
+    if (!writeJsonToFile(m_filePath, errorString)) {
+        return false;
+    }
+    setDirty(false);
+    return true;
+}
+
+bool KeymapEditorDocument::saveAs(const QString &filePath, const QString &displayName, QString *errorString)
+{
+    const QString trimmedPath = filePath.trimmed();
+    if (!writeJsonToFile(trimmedPath, errorString)) {
+        return false;
+    }
+    m_filePath = trimmedPath;
+    m_displayName = displayName.trimmed().isEmpty() ? QFileInfo(trimmedPath).fileName() : displayName;
     setDirty(false);
     return true;
 }
@@ -119,6 +185,10 @@ bool KeymapEditorDocument::save(QString *errorString)
 QString KeymapEditorDocument::toJsonString() const
 {
     QJsonObject root = m_rootObject;
+    if (root.value(QStringLiteral("switchKey")).toString().trimmed().isEmpty()) {
+        root.insert(QStringLiteral("switchKey"), QStringLiteral("Key_QuoteLeft"));
+    }
+
     bool hasMouseMove = false;
     QJsonArray keyMapNodes;
 
@@ -158,6 +228,12 @@ bool KeymapEditorDocument::isDirty() const
 bool KeymapEditorDocument::hasLoadedDocument() const
 {
     return !m_filePath.isEmpty() || !m_entries.isEmpty() || !m_rootObject.isEmpty();
+}
+
+QString KeymapEditorDocument::switchKey() const
+{
+    const QString key = m_rootObject.value(QStringLiteral("switchKey")).toString().trimmed();
+    return key.isEmpty() ? QStringLiteral("Key_QuoteLeft") : key;
 }
 
 QVector<KeymapEditorDocument::NodeInfo> KeymapEditorDocument::nodeInfos() const
@@ -208,6 +284,22 @@ QVector<KeymapEditorDocument::HandleInfo> KeymapEditorDocument::handleInfos(int 
             handle.label = QStringLiteral("smallEyes");
             handles.push_back(handle);
         }
+        if (info.supportsClickMultiSteps) {
+            for (int stepIdx = 0; stepIdx < info.clickSteps.size(); ++stepIdx) {
+                HandleInfo handle;
+                handle.nodeId = info.id;
+                handle.role = HandleMultiStepPos;
+                handle.stepIndex = stepIdx;
+                handle.normalizedPos = info.clickSteps.at(stepIdx).pos;
+                handle.movable = !info.readOnly;
+                handle.readOnly = info.readOnly;
+                handle.selected = info.id == selectedNodeId;
+                handle.label = stepIdx == 0
+                    ? QStringLiteral("%1 #1").arg(info.displayName)
+                    : QStringLiteral("#%1").arg(stepIdx + 1);
+                handles.push_back(handle);
+            }
+        }
     }
     return handles;
 }
@@ -220,7 +312,7 @@ KeymapEditorDocument::NodeInfo KeymapEditorDocument::nodeInfo(int nodeId) const
 
 int KeymapEditorDocument::createNode(NodeType type, const QPointF &anchorNormalized)
 {
-    if (type == NodeUnknown || type == NodeClickTwice || type == NodeClickMulti) {
+    if (type == NodeUnknown) {
         return -1;
     }
 
@@ -251,6 +343,28 @@ int KeymapEditorDocument::createNode(NodeType type, const QPointF &anchorNormali
         entry.object.insert(QStringLiteral("switchMap"), false);
         m_entries.push_back(entry);
         break;
+    case NodeClickTwice:
+        entry.object.insert(QStringLiteral("type"), QStringLiteral("KMT_CLICK_TWICE"));
+        entry.object.insert(QStringLiteral("key"), QStringLiteral("Key_F4"));
+        entry.object.insert(QStringLiteral("pos"), makePosObject(anchor));
+        m_entries.push_back(entry);
+        break;
+    case NodeClickMulti: {
+        entry.object.insert(QStringLiteral("type"), QStringLiteral("KMT_CLICK_MULTI"));
+        entry.object.insert(QStringLiteral("key"), QStringLiteral("Key_F5"));
+        QJsonArray clickNodes;
+        QJsonObject step1;
+        step1.insert(QStringLiteral("delay"), 0);
+        step1.insert(QStringLiteral("pos"), makePosObject(anchor));
+        QJsonObject step2;
+        step2.insert(QStringLiteral("delay"), 100);
+        step2.insert(QStringLiteral("pos"), makePosObject(clampNormalized(anchor + QPointF(0.06, 0.0))));
+        clickNodes.push_back(step1);
+        clickNodes.push_back(step2);
+        entry.object.insert(QStringLiteral("clickNodes"), clickNodes);
+        m_entries.push_back(entry);
+        break;
+    }
     case NodeSteerWheel:
         entry.object.insert(QStringLiteral("type"), QStringLiteral("KMT_STEER_WHEEL"));
         entry.object.insert(QStringLiteral("centerPos"), makePosObject(anchor));
@@ -269,6 +383,8 @@ int KeymapEditorDocument::createNode(NodeType type, const QPointF &anchorNormali
         entry.object.insert(QStringLiteral("key"), QStringLiteral("Key_F2"));
         entry.object.insert(QStringLiteral("startPos"), makePosObject(anchor));
         entry.object.insert(QStringLiteral("endPos"), makePosObject(clampNormalized(anchor + QPointF(0.08, 0.0))));
+        entry.object.insert(QStringLiteral("startDelay"), 0);
+        entry.object.insert(QStringLiteral("dragSpeed"), 1.0);
         m_entries.push_back(entry);
         break;
     case NodeAndroidKey:
@@ -299,6 +415,30 @@ bool KeymapEditorDocument::deleteNode(int nodeId)
         return true;
     }
     return false;
+}
+
+bool KeymapEditorDocument::setSwitchKey(const QString &jsonKey)
+{
+    if (!hasLoadedDocument()) {
+        return false;
+    }
+
+    KeyMap::ActionType type = KeyMap::AT_INVALID;
+    int value = 0;
+    if (!KeymapKeyCodec::decodeJsonKey(jsonKey, type, value)) {
+        return false;
+    }
+    Q_UNUSED(type)
+    Q_UNUSED(value)
+
+    if (m_rootObject.value(QStringLiteral("switchKey")).toString() == jsonKey) {
+        return true;
+    }
+
+    m_rootObject.insert(QStringLiteral("switchKey"), jsonKey);
+    setDirty(true);
+    emit switchKeyChanged(jsonKey);
+    return true;
 }
 
 bool KeymapEditorDocument::setComment(int nodeId, const QString &comment)
@@ -346,16 +486,29 @@ bool KeymapEditorDocument::setSwitchMap(int nodeId, bool enabled)
 bool KeymapEditorDocument::setAndroidKey(int nodeId, int androidKey)
 {
     NodeEntry *entry = findEntry(nodeId);
-    if (!entry || entry->readOnly || entry->type != NodeAndroidKey) {
+    if (!entry || entry->readOnly) {
         return false;
     }
-    entry->object.insert(QStringLiteral("androidKey"), androidKey);
+    if (entry->type != NodeAndroidKey && entry->type != NodeClick && entry->type != NodeClickTwice) {
+        return false;
+    }
+
+    const int clamped = qBound(0, androidKey, 500);
+    if (entry->type != NodeAndroidKey && clamped == 0) {
+        entry->object.remove(QStringLiteral("androidKey"));
+    } else {
+        entry->object.insert(QStringLiteral("androidKey"), clamped);
+    }
     emitNodeChanged(entry);
     return true;
 }
 
 bool KeymapEditorDocument::setKeyBinding(int nodeId, KeyBindingField field, const QString &jsonKey)
 {
+    if (field == BindingSwitchKey) {
+        return setSwitchKey(jsonKey);
+    }
+
     NodeEntry *entry = findEntry(nodeId);
     if (!entry || entry->readOnly) {
         return false;
@@ -371,6 +524,9 @@ bool KeymapEditorDocument::setKeyBinding(int nodeId, KeyBindingField field, cons
 
     switch (field) {
     case BindingPrimary:
+        if (entry->type == NodeMouseMove || entry->type == NodeSteerWheel) {
+            return false;
+        }
         entry->object.insert(QStringLiteral("key"), jsonKey);
         break;
     case BindingSteerLeft:
@@ -397,6 +553,23 @@ bool KeymapEditorDocument::setKeyBinding(int nodeId, KeyBindingField field, cons
         }
         entry->object.insert(QStringLiteral("downKey"), jsonKey);
         break;
+    case BindingSmallEyes: {
+        if (entry->type != NodeMouseMove) {
+            return false;
+        }
+        QJsonObject smallEyes = entry->object.value(QStringLiteral("smallEyes")).toObject();
+        if (smallEyes.isEmpty()) {
+            smallEyes = buildDefaultSmallEyesObject(QPointF(kDefaultSmallEyesX, kDefaultSmallEyesY));
+        }
+        smallEyes.insert(QStringLiteral("type"), QStringLiteral("KMT_CLICK"));
+        smallEyes.insert(QStringLiteral("switchMap"), false);
+        if (!smallEyes.contains(QStringLiteral("pos")) || !smallEyes.value(QStringLiteral("pos")).isObject()) {
+            smallEyes.insert(QStringLiteral("pos"), makePosObject(QPointF(kDefaultSmallEyesX, kDefaultSmallEyesY)));
+        }
+        smallEyes.insert(QStringLiteral("key"), jsonKey);
+        entry->object.insert(QStringLiteral("smallEyes"), smallEyes);
+        break;
+    }
     default:
         return false;
     }
@@ -406,8 +579,12 @@ bool KeymapEditorDocument::setKeyBinding(int nodeId, KeyBindingField field, cons
     return true;
 }
 
-bool KeymapEditorDocument::setHandlePosition(int nodeId, HandleRole role, const QPointF &normalizedPos)
+bool KeymapEditorDocument::setHandlePosition(int nodeId, HandleRole role, const QPointF &normalizedPos, int stepIndex)
 {
+    if (role == HandleMultiStepPos) {
+        return setClickMultiStepPos(nodeId, stepIndex, normalizedPos);
+    }
+
     NodeEntry *entry = findEntry(nodeId);
     if (!entry || entry->readOnly) {
         return false;
@@ -422,6 +599,10 @@ bool KeymapEditorDocument::setHandlePosition(int nodeId, HandleRole role, const 
             QJsonObject smallEyes = entry->object.value(QStringLiteral("smallEyes")).toObject();
             if (smallEyes.isEmpty()) {
                 return false;
+            }
+            smallEyes.insert(QStringLiteral("type"), QStringLiteral("KMT_CLICK"));
+            if (!smallEyes.contains(QStringLiteral("switchMap"))) {
+                smallEyes.insert(QStringLiteral("switchMap"), false);
             }
             smallEyes.insert(QStringLiteral("pos"), makePosObject(clamped));
             entry->object.insert(QStringLiteral("smallEyes"), smallEyes);
@@ -455,6 +636,184 @@ bool KeymapEditorDocument::setHandlePosition(int nodeId, HandleRole role, const 
         return false;
     }
 
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setMouseMoveSpeed(int nodeId, double speedRatioX, double speedRatioY)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeMouseMove) {
+        return false;
+    }
+
+    const double clampedX = roundDecimal(qBound(0.001, speedRatioX, 100.0));
+    const double clampedY = roundDecimal(qBound(0.001, speedRatioY, 100.0));
+    entry->object.remove(QStringLiteral("speedRatio"));
+    entry->object.insert(QStringLiteral("speedRatioX"), clampedX);
+    entry->object.insert(QStringLiteral("speedRatioY"), clampedY);
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setSmallEyesEnabled(int nodeId, bool enabled)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeMouseMove) {
+        return false;
+    }
+
+    if (enabled) {
+        QJsonObject smallEyes = entry->object.value(QStringLiteral("smallEyes")).toObject();
+        if (smallEyes.isEmpty()) {
+            smallEyes = buildDefaultSmallEyesObject(QPointF(kDefaultSmallEyesX, kDefaultSmallEyesY));
+        } else {
+            smallEyes.insert(QStringLiteral("type"), QStringLiteral("KMT_CLICK"));
+            if (!smallEyes.contains(QStringLiteral("switchMap"))) {
+                smallEyes.insert(QStringLiteral("switchMap"), false);
+            }
+            if (smallEyes.value(QStringLiteral("key")).toString().trimmed().isEmpty()) {
+                smallEyes.insert(QStringLiteral("key"), QStringLiteral("Key_Alt"));
+            }
+            if (!smallEyes.contains(QStringLiteral("pos")) || !smallEyes.value(QStringLiteral("pos")).isObject()) {
+                smallEyes.insert(QStringLiteral("pos"), makePosObject(QPointF(kDefaultSmallEyesX, kDefaultSmallEyesY)));
+            }
+        }
+        entry->object.insert(QStringLiteral("smallEyes"), smallEyes);
+    } else {
+        entry->object.remove(QStringLiteral("smallEyes"));
+    }
+
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setSteerWheelOffsets(int nodeId, double leftOffset, double rightOffset, double upOffset, double downOffset)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeSteerWheel) {
+        return false;
+    }
+
+    entry->object.insert(QStringLiteral("leftOffset"), roundDecimal(qBound(0.001, leftOffset, 1.0)));
+    entry->object.insert(QStringLiteral("rightOffset"), roundDecimal(qBound(0.001, rightOffset, 1.0)));
+    entry->object.insert(QStringLiteral("upOffset"), roundDecimal(qBound(0.001, upOffset, 1.0)));
+    entry->object.insert(QStringLiteral("downOffset"), roundDecimal(qBound(0.001, downOffset, 1.0)));
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setDragParams(int nodeId, int startDelayMs, double dragSpeed)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeDrag) {
+        return false;
+    }
+
+    entry->object.insert(QStringLiteral("startDelay"), qMax(0, startDelayMs));
+    entry->object.insert(QStringLiteral("dragSpeed"), roundDecimal(qBound(0.0, dragSpeed, 1.0)));
+    emitNodeChanged(entry);
+    return true;
+}
+
+int KeymapEditorDocument::addClickMultiStep(int nodeId, int delayMs, const QPointF &normalizedPos)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClickMulti) {
+        return -1;
+    }
+
+    QJsonArray clickNodes = entry->object.value(QStringLiteral("clickNodes")).toArray();
+    if (clickNodes.size() >= MAX_DELAY_CLICK_NODES) {
+        return -1;
+    }
+
+    QJsonObject step;
+    step.insert(QStringLiteral("delay"), qMax(0, delayMs));
+    step.insert(QStringLiteral("pos"), makePosObject(normalizedPos));
+    const int insertedIndex = clickNodes.size();
+    clickNodes.push_back(step);
+    entry->object.insert(QStringLiteral("clickNodes"), clickNodes);
+    emitNodeChanged(entry);
+    return insertedIndex;
+}
+
+bool KeymapEditorDocument::removeClickMultiStep(int nodeId, int stepIndex)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClickMulti) {
+        return false;
+    }
+
+    QJsonArray clickNodes = entry->object.value(QStringLiteral("clickNodes")).toArray();
+    if (clickNodes.size() <= 1 || stepIndex < 0 || stepIndex >= clickNodes.size()) {
+        return false;
+    }
+
+    clickNodes.removeAt(stepIndex);
+    entry->object.insert(QStringLiteral("clickNodes"), clickNodes);
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::moveClickMultiStep(int nodeId, int fromIndex, int toIndex)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClickMulti) {
+        return false;
+    }
+
+    QJsonArray clickNodes = entry->object.value(QStringLiteral("clickNodes")).toArray();
+    if (fromIndex < 0 || fromIndex >= clickNodes.size()
+        || toIndex < 0 || toIndex >= clickNodes.size()
+        || fromIndex == toIndex) {
+        return false;
+    }
+
+    const QJsonValue moved = clickNodes.at(fromIndex);
+    clickNodes.removeAt(fromIndex);
+    clickNodes.insert(toIndex, moved);
+    entry->object.insert(QStringLiteral("clickNodes"), clickNodes);
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setClickMultiStepDelay(int nodeId, int stepIndex, int delayMs)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClickMulti) {
+        return false;
+    }
+
+    QJsonArray clickNodes = entry->object.value(QStringLiteral("clickNodes")).toArray();
+    if (stepIndex < 0 || stepIndex >= clickNodes.size()) {
+        return false;
+    }
+
+    QJsonObject step = clickNodes.at(stepIndex).toObject();
+    step.insert(QStringLiteral("delay"), qMax(0, delayMs));
+    clickNodes.replace(stepIndex, step);
+    entry->object.insert(QStringLiteral("clickNodes"), clickNodes);
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setClickMultiStepPos(int nodeId, int stepIndex, const QPointF &normalizedPos)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClickMulti) {
+        return false;
+    }
+
+    QJsonArray clickNodes = entry->object.value(QStringLiteral("clickNodes")).toArray();
+    if (stepIndex < 0 || stepIndex >= clickNodes.size()) {
+        return false;
+    }
+
+    QJsonObject step = clickNodes.at(stepIndex).toObject();
+    step.insert(QStringLiteral("pos"), makePosObject(normalizedPos));
+    clickNodes.replace(stepIndex, step);
+    entry->object.insert(QStringLiteral("clickNodes"), clickNodes);
     emitNodeChanged(entry);
     return true;
 }
@@ -565,6 +924,8 @@ bool KeymapEditorDocument::supportsEditing(NodeType type)
     switch (type) {
     case NodeMouseMove:
     case NodeClick:
+    case NodeClickTwice:
+    case NodeClickMulti:
     case NodeSteerWheel:
     case NodeDrag:
     case NodeAndroidKey:
@@ -580,6 +941,7 @@ bool KeymapEditorDocument::supportsOverlayHandle(NodeType type)
     case NodeMouseMove:
     case NodeClick:
     case NodeClickTwice:
+    case NodeClickMulti:
     case NodeDrag:
     case NodeSteerWheel:
         return true;
@@ -621,77 +983,110 @@ KeymapEditorDocument::NodeInfo KeymapEditorDocument::buildNodeInfo(const NodeEnt
     info.canDelete = !entry.readOnly;
 
     switch (entry.type) {
-    case NodeMouseMove:
+    case NodeMouseMove: {
+        info.supportsComment = true;
+        info.supportsMouseMoveParams = true;
         info.hasPrimaryPos = true;
-        info.primaryPos = QPointF(entry.object.value(QStringLiteral("startPos")).toObject().value(QStringLiteral("x")).toDouble(),
-                                  entry.object.value(QStringLiteral("startPos")).toObject().value(QStringLiteral("y")).toDouble());
+        info.primaryPos = clampNormalized(readPosObject(entry.object, QStringLiteral("startPos")));
+
+        double ratioX = 3.0;
+        double ratioY = 2.0;
+        if (entry.object.contains(QStringLiteral("speedRatio")) && entry.object.value(QStringLiteral("speedRatio")).isDouble()) {
+            const double legacyRatio = entry.object.value(QStringLiteral("speedRatio")).toDouble(3.0);
+            ratioX = legacyRatio;
+            ratioY = qMax(0.001, legacyRatio / 2.25);
+        }
+        if (entry.object.contains(QStringLiteral("speedRatioX")) && entry.object.value(QStringLiteral("speedRatioX")).isDouble()) {
+            ratioX = entry.object.value(QStringLiteral("speedRatioX")).toDouble(ratioX);
+        }
+        if (entry.object.contains(QStringLiteral("speedRatioY")) && entry.object.value(QStringLiteral("speedRatioY")).isDouble()) {
+            ratioY = entry.object.value(QStringLiteral("speedRatioY")).toDouble(ratioY);
+        }
+        info.speedRatioX = qBound(0.001, ratioX, 100.0);
+        info.speedRatioY = qBound(0.001, ratioY, 100.0);
+
         if (entry.object.contains(QStringLiteral("smallEyes")) && entry.object.value(QStringLiteral("smallEyes")).isObject()) {
             const QJsonObject smallEyes = entry.object.value(QStringLiteral("smallEyes")).toObject();
-            if (smallEyes.contains(QStringLiteral("pos")) && smallEyes.value(QStringLiteral("pos")).isObject()) {
-                const QJsonObject pos = smallEyes.value(QStringLiteral("pos")).toObject();
-                info.hasSmallEyesPos = true;
-                info.smallEyesPos = QPointF(pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble());
-            }
+            info.smallEyesEnabled = true;
+            info.smallEyesKey = smallEyes.value(QStringLiteral("key")).toString();
+            info.hasSmallEyesPos = true;
+            info.smallEyesPos = clampNormalized(
+                readPosObject(smallEyes, QStringLiteral("pos"), QPointF(kDefaultSmallEyesX, kDefaultSmallEyesY)));
         }
         break;
+    }
     case NodeClick:
     case NodeClickTwice:
         info.supportsComment = true;
-        info.supportsAlwaysActive = entry.type == NodeClick;
+        info.supportsAlwaysActive = true;
         info.supportsPrimaryKey = true;
         info.supportsSwitchMap = entry.type == NodeClick;
+        info.supportsAndroidKey = true;
         info.primaryKey = primaryJsonKeyForNode(entry.object);
         info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
         info.switchMap = entry.object.value(QStringLiteral("switchMap")).toBool(false);
+        info.androidKey = qBound(0, entry.object.value(QStringLiteral("androidKey")).toInt(AKEYCODE_UNKNOWN), 500);
         if (entry.object.contains(QStringLiteral("pos")) && entry.object.value(QStringLiteral("pos")).isObject()) {
-            const QJsonObject pos = entry.object.value(QStringLiteral("pos")).toObject();
             info.hasPrimaryPos = true;
-            info.primaryPos = QPointF(pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble());
+            info.primaryPos = clampNormalized(readPosObject(entry.object, QStringLiteral("pos")));
         }
         break;
-    case NodeClickMulti:
+    case NodeClickMulti: {
         info.supportsComment = true;
+        info.supportsAlwaysActive = true;
         info.supportsPrimaryKey = true;
+        info.supportsClickMultiSteps = true;
         info.primaryKey = primaryJsonKeyForNode(entry.object);
-        if (entry.object.contains(QStringLiteral("clickNodes")) && entry.object.value(QStringLiteral("clickNodes")).isArray()) {
-            const QJsonArray clickNodes = entry.object.value(QStringLiteral("clickNodes")).toArray();
-            if (!clickNodes.isEmpty() && clickNodes.at(0).isObject()) {
-                const QJsonObject pos = clickNodes.at(0).toObject().value(QStringLiteral("pos")).toObject();
-                info.hasPrimaryPos = true;
-                info.primaryPos = QPointF(pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble());
+        info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
+        const QJsonArray clickNodes = entry.object.value(QStringLiteral("clickNodes")).toArray();
+        info.clickSteps.reserve(clickNodes.size());
+        for (int i = 0; i < clickNodes.size() && i < MAX_DELAY_CLICK_NODES; ++i) {
+            if (!clickNodes.at(i).isObject()) {
+                continue;
             }
+            const QJsonObject stepObj = clickNodes.at(i).toObject();
+            DelayClickStep step;
+            step.delay = qMax(0, stepObj.value(QStringLiteral("delay")).toInt(0));
+            step.pos = clampNormalized(readPosObject(stepObj, QStringLiteral("pos")));
+            info.clickSteps.push_back(step);
         }
         break;
+    }
     case NodeSteerWheel:
         info.supportsComment = true;
         info.supportsAlwaysActive = true;
         info.supportsDirectionalKeys = true;
+        info.supportsSteerOffsets = true;
         info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
         info.leftKey = entry.object.value(QStringLiteral("leftKey")).toString();
         info.rightKey = entry.object.value(QStringLiteral("rightKey")).toString();
         info.upKey = entry.object.value(QStringLiteral("upKey")).toString();
         info.downKey = entry.object.value(QStringLiteral("downKey")).toString();
+        info.leftOffset = qBound(0.001, entry.object.value(QStringLiteral("leftOffset")).toDouble(0.1), 1.0);
+        info.rightOffset = qBound(0.001, entry.object.value(QStringLiteral("rightOffset")).toDouble(0.1), 1.0);
+        info.upOffset = qBound(0.001, entry.object.value(QStringLiteral("upOffset")).toDouble(0.1), 1.0);
+        info.downOffset = qBound(0.001, entry.object.value(QStringLiteral("downOffset")).toDouble(0.1), 1.0);
         if (entry.object.contains(QStringLiteral("centerPos")) && entry.object.value(QStringLiteral("centerPos")).isObject()) {
-            const QJsonObject pos = entry.object.value(QStringLiteral("centerPos")).toObject();
             info.hasPrimaryPos = true;
-            info.primaryPos = QPointF(pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble());
+            info.primaryPos = clampNormalized(readPosObject(entry.object, QStringLiteral("centerPos")));
         }
         break;
     case NodeDrag:
         info.supportsComment = true;
         info.supportsAlwaysActive = true;
         info.supportsPrimaryKey = true;
+        info.supportsDragParams = true;
         info.primaryKey = primaryJsonKeyForNode(entry.object);
         info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
+        info.startDelay = qMax(0, entry.object.value(QStringLiteral("startDelay")).toInt(0));
+        info.dragSpeed = qBound(0.0, entry.object.value(QStringLiteral("dragSpeed")).toDouble(1.0), 1.0);
         if (entry.object.contains(QStringLiteral("startPos")) && entry.object.value(QStringLiteral("startPos")).isObject()) {
-            const QJsonObject pos = entry.object.value(QStringLiteral("startPos")).toObject();
             info.hasPrimaryPos = true;
-            info.primaryPos = QPointF(pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble());
+            info.primaryPos = clampNormalized(readPosObject(entry.object, QStringLiteral("startPos")));
         }
         if (entry.object.contains(QStringLiteral("endPos")) && entry.object.value(QStringLiteral("endPos")).isObject()) {
-            const QJsonObject pos = entry.object.value(QStringLiteral("endPos")).toObject();
             info.hasSecondaryPos = true;
-            info.secondaryPos = QPointF(pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble());
+            info.secondaryPos = clampNormalized(readPosObject(entry.object, QStringLiteral("endPos")));
         }
         break;
     case NodeAndroidKey:
@@ -701,7 +1096,7 @@ KeymapEditorDocument::NodeInfo KeymapEditorDocument::buildNodeInfo(const NodeEnt
         info.supportsAndroidKey = true;
         info.primaryKey = primaryJsonKeyForNode(entry.object);
         info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
-        info.androidKey = entry.object.value(QStringLiteral("androidKey")).toInt(AKEYCODE_UNKNOWN);
+        info.androidKey = qBound(0, entry.object.value(QStringLiteral("androidKey")).toInt(AKEYCODE_UNKNOWN), 500);
         break;
     default:
         break;

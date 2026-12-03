@@ -203,6 +203,7 @@ void KeyMap::loadKeyMap(const QString &json)
                 keyMapNode.data.click.keyNode.pos = getItemPos(node, "pos");
                 keyMapNode.data.click.switchMap = getItemBool(node, "switchMap");
                 keyMapNode.data.click.keyNode.androidKey = static_cast<AndroidKeycode>(getItemDouble(node, "androidKey"));
+                keyMapNode.alwaysActive = getItemBool(node, "alwaysActive");
                 m_keyMapNodes.push_back(keyMapNode);
             } break;
             case KeyMap::KMT_CLICK_MULTI: {
@@ -238,6 +239,7 @@ void KeyMap::loadKeyMap(const QString &json)
                     keyMapNode.data.clickMulti.keyNode.delayClickNodesCount++;
                 }
 
+                keyMapNode.alwaysActive = getItemBool(node, "alwaysActive");
                 m_keyMapNodes.push_back(keyMapNode);
             } break;
             case KeyMap::KMT_STEER_WHEEL: {

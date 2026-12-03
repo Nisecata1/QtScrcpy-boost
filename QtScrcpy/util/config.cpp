@@ -61,6 +61,12 @@
 #define COMMON_RECORD_KEY "RecordPath"
 #define COMMON_RECORD_DEF ""
 
+#define COMMON_KEYMAP_PATH_KEY "KeyMapPath"
+#define COMMON_KEYMAP_PATH_DEF ""
+
+#define COMMON_KEYMAP_RECURSIVE_KEY "KeyMapRecursive"
+#define COMMON_KEYMAP_RECURSIVE_DEF true
+
 #define COMMON_BITRATE_KEY "BitRate"
 #define COMMON_BITRATE_DEF 2000000
 
@@ -342,6 +348,8 @@ void Config::setUserBootConfig(const UserBootConfig &config)
     m_userData->beginGroup(GROUP_COMMON);
     m_userData->setValue(COMMON_THEME_MODE_KEY, themeModeToString(config.themeMode));
     m_userData->setValue(COMMON_RECORD_KEY, config.recordPath);
+    m_userData->setValue(COMMON_KEYMAP_PATH_KEY, config.keyMapPath);
+    m_userData->setValue(COMMON_KEYMAP_RECURSIVE_KEY, config.keyMapRecursive);
     m_userData->setValue(COMMON_BITRATE_KEY, config.bitRate);
     m_userData->setValue(COMMON_MAX_FPS_KEY, qBound(0, config.maxFps, 240));
     m_userData->setValue(COMMON_MAX_SIZE_INDEX_KEY, config.maxSizeIndex);
@@ -375,6 +383,8 @@ UserBootConfig Config::getUserBootConfig()
     m_userData->beginGroup(GROUP_COMMON);
     config.themeMode = themeModeFromVariant(m_userData->value(COMMON_THEME_MODE_KEY, COMMON_THEME_MODE_DEF));
     config.recordPath = m_userData->value(COMMON_RECORD_KEY, COMMON_RECORD_DEF).toString();
+    config.keyMapPath = m_userData->value(COMMON_KEYMAP_PATH_KEY, COMMON_KEYMAP_PATH_DEF).toString();
+    config.keyMapRecursive = m_userData->value(COMMON_KEYMAP_RECURSIVE_KEY, COMMON_KEYMAP_RECURSIVE_DEF).toBool();
     config.bitRate = m_userData->value(COMMON_BITRATE_KEY, COMMON_BITRATE_DEF).toUInt();
     config.maxSizeIndex = m_userData->value(COMMON_MAX_SIZE_INDEX_KEY, COMMON_MAX_SIZE_INDEX_DEF).toInt();
     config.recordFormatIndex = m_userData->value(COMMON_RECORD_FORMAT_INDEX_KEY, COMMON_RECORD_FORMAT_INDEX_DEF).toInt();

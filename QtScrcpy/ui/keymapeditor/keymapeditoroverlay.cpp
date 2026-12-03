@@ -49,6 +49,7 @@ void KeymapEditorOverlay::setDocument(KeymapEditorDocument *document)
     if (m_document) {
         connect(m_document, &KeymapEditorDocument::documentReset, this, [this]() {
             m_selectedNodeId = -1;
+            resetDragState();
             update();
         });
         connect(m_document, &KeymapEditorDocument::nodeListChanged, this, [this]() {
@@ -96,6 +97,33 @@ void KeymapEditorOverlay::paintEvent(QPaintEvent *event)
         } else if (info.type == KeymapEditorDocument::NodeMouseMove && info.hasPrimaryPos && info.hasSmallEyesPos) {
             painter.setPen(QPen(QColor(255, 180, 80, 180), 1.5, Qt::DashLine));
             painter.drawLine(toPixel(info.primaryPos), toPixel(info.smallEyesPos));
+        } else if (info.type == KeymapEditorDocument::NodeClickMulti && info.clickSteps.size() >= 2) {
+            const QColor lineColor = (info.id == m_selectedNodeId)
+                ? QColor(120, 230, 170, 220)
+                : QColor(120, 210, 160, 140);
+            painter.setPen(QPen(lineColor, 1.8, Qt::DashLine));
+            for (int stepIdx = 0; stepIdx + 1 < info.clickSteps.size(); ++stepIdx) {
+                painter.drawLine(toPixel(info.clickSteps.at(stepIdx).pos),
+                                 toPixel(info.clickSteps.at(stepIdx + 1).pos));
+            }
+        } else if (info.type == KeymapEditorDocument::NodeSteerWheel && info.hasPrimaryPos) {
+            const QPointF centerPx = toPixel(info.primaryPos);
+            const QPointF leftPx = toPixel(QPointF(qBound(0.0, info.primaryPos.x() - info.leftOffset, 1.0), info.primaryPos.y()));
+            const QPointF rightPx = toPixel(QPointF(qBound(0.0, info.primaryPos.x() + info.rightOffset, 1.0), info.primaryPos.y()));
+            const QPointF upPx = toPixel(QPointF(info.primaryPos.x(), qBound(0.0, info.primaryPos.y() - info.upOffset, 1.0)));
+            const QPointF downPx = toPixel(QPointF(info.primaryPos.x(), qBound(0.0, info.primaryPos.y() + info.downOffset, 1.0)));
+            const QColor guideColor = (info.id == m_selectedNodeId)
+                ? QColor(90, 190, 255, 200)
+                : QColor(200, 220, 240, 130);
+            painter.setPen(QPen(guideColor, 1.4, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawLine(leftPx, rightPx);
+            painter.drawLine(upPx, downPx);
+            const QRectF steerBounds(leftPx.x(), upPx.y(), rightPx.x() - leftPx.x(), downPx.y() - upPx.y());
+            if (steerBounds.isValid()) {
+                painter.drawEllipse(steerBounds);
+            }
+            Q_UNUSED(centerPx)
         }
     }
 
@@ -121,16 +149,19 @@ void KeymapEditorOverlay::mousePressEvent(QMouseEvent *event)
         return;
     }
 
-    const int selectedNodeId = hitTestSelectableNode(event->pos());
+    const ActiveHandle handle = hitTestHandle(event->pos());
+    const int selectedNodeId = handle.valid ? handle.nodeId : hitTestSelectableNode(event->pos());
     if (selectedNodeId >= 0) {
         if (m_selectedNodeId != selectedNodeId) {
             m_selectedNodeId = selectedNodeId;
             emit nodeSelected(m_selectedNodeId);
         }
-        const ActiveHandle handle = hitTestHandle(event->pos());
         if (handle.valid) {
             m_activeHandle = handle;
             m_dragging = true;
+            if (handle.role == KeymapEditorDocument::HandleMultiStepPos && handle.stepIndex >= 0) {
+                emit multiStepSelected(handle.nodeId, handle.stepIndex);
+            }
         } else {
             resetDragState();
         }
@@ -149,7 +180,7 @@ void KeymapEditorOverlay::mouseMoveEvent(QMouseEvent *event)
         return;
     }
 
-    m_document->setHandlePosition(m_activeHandle.nodeId, m_activeHandle.role, toNormalized(event->pos()));
+    m_document->setHandlePosition(m_activeHandle.nodeId, m_activeHandle.role, toNormalized(event->pos()), m_activeHandle.stepIndex);
     event->accept();
 }
 
@@ -214,6 +245,7 @@ KeymapEditorOverlay::ActiveHandle KeymapEditorOverlay::hitTestHandle(const QPoin
         if (handle.movable && std::hypot(delta.x(), delta.y()) <= kHitDistance) {
             result.nodeId = handle.nodeId;
             result.role = handle.role;
+            result.stepIndex = handle.stepIndex;
             result.valid = true;
             return result;
         }

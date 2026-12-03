@@ -16,6 +16,8 @@ enum class ThemeMode
 struct UserBootConfig
 {
     QString recordPath = "";
+    QString keyMapPath = "";
+    bool keyMapRecursive = true;
     quint32 bitRate = 2000000;
     ThemeMode themeMode = ThemeMode::System;
     int maxFps = 0;

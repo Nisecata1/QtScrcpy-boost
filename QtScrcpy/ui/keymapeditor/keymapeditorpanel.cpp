@@ -1,9 +1,12 @@
 #include "keymapeditorpanel.h"
 
+#include <cmath>
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFormLayout>
 #include <QFrame>
@@ -15,6 +18,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -30,6 +34,31 @@
 #endif
 
 namespace {
+struct AndroidKeyPreset {
+    const char *label;
+    int code;
+};
+
+const AndroidKeyPreset kAndroidKeyPresets[] = {
+    { "None (0)", AKEYCODE_UNKNOWN },
+    { "Back (4)", AKEYCODE_BACK },
+    { "Home (3)", AKEYCODE_HOME },
+    { "App Switch (187)", AKEYCODE_APP_SWITCH },
+    { "Menu (82)", AKEYCODE_MENU },
+    { "Volume Up (24)", AKEYCODE_VOLUME_UP },
+    { "Volume Down (25)", AKEYCODE_VOLUME_DOWN },
+    { "Power (26)", AKEYCODE_POWER },
+    { "Enter (66)", AKEYCODE_ENTER },
+    { "Escape (111)", AKEYCODE_ESCAPE },
+    { "Tab (61)", AKEYCODE_TAB },
+    { "Delete / Backspace (67)", AKEYCODE_DEL },
+    { "DPAD Up (19)", AKEYCODE_DPAD_UP },
+    { "DPAD Down (20)", AKEYCODE_DPAD_DOWN },
+    { "DPAD Left (21)", AKEYCODE_DPAD_LEFT },
+    { "DPAD Right (22)", AKEYCODE_DPAD_RIGHT },
+    { "DPAD Center (23)", AKEYCODE_DPAD_CENTER }
+};
+
 QString nodeTypeLabel(KeymapEditorDocument::NodeType type)
 {
     switch (type) {
@@ -37,6 +66,10 @@ QString nodeTypeLabel(KeymapEditorDocument::NodeType type)
         return QStringLiteral("Mouse Look");
     case KeymapEditorDocument::NodeClick:
         return QStringLiteral("Single Click");
+    case KeymapEditorDocument::NodeClickTwice:
+        return QStringLiteral("Double Click");
+    case KeymapEditorDocument::NodeClickMulti:
+        return QStringLiteral("Multi Click");
     case KeymapEditorDocument::NodeSteerWheel:
         return QStringLiteral("Steer Wheel");
     case KeymapEditorDocument::NodeDrag:
@@ -121,7 +154,36 @@ bool keyEventMatchesShortcut(const QKeyEvent *keyEvent, const QKeySequence &shor
     return QKeySequence(keyEvent->key() | keyEvent->modifiers()) == normalized;
 #endif
 }
+
+QDoubleSpinBox *createNormalizedCoordSpinBox(QWidget *parent)
+{
+    QDoubleSpinBox *spin = new QDoubleSpinBox(parent);
+    spin->setRange(0.0, 1.0);
+    spin->setDecimals(4);
+    spin->setSingleStep(0.005);
+    return spin;
 }
+
+QDoubleSpinBox *createDoubleSpinBox(QWidget *parent, double minVal, double maxVal, int decimals, double step)
+{
+    QDoubleSpinBox *spin = new QDoubleSpinBox(parent);
+    spin->setRange(minVal, maxVal);
+    spin->setDecimals(decimals);
+    spin->setSingleStep(step);
+    return spin;
+}
+
+void syncDoubleSpinBoxValue(QDoubleSpinBox *spin, double value)
+{
+    if (!spin) {
+        return;
+    }
+    const QSignalBlocker blocker(spin);
+    if (std::abs(spin->value() - value) > 1e-6) {
+        spin->setValue(value);
+    }
+}
+} // namespace
 
 KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     : QWidget(parent)
@@ -129,8 +191,8 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     setObjectName(QStringLiteral("keymapEditorPanel"));
     setWindowFlags(windowFlags() | Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
     setWindowModality(Qt::NonModal);
-    setMinimumSize(320, 320);
-    resize(340, 520);
+    setMinimumSize(340, 360);
+    resize(380, 580);
     setWindowTitle(QStringLiteral("Keymap Editor"));
     setFocusPolicy(Qt::StrongFocus);
 
@@ -142,13 +204,41 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     m_titleLabel->setText(QStringLiteral("Keymap Editor"));
     rootLayout->addWidget(m_titleLabel);
 
+    auto makeRecordRow = [this](QLineEdit *&edit, QPushButton *&button, const QString &buttonText) -> QWidget * {
+        QWidget *rowWidget = new QWidget(this);
+        QHBoxLayout *rowLayout = new QHBoxLayout(rowWidget);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(6);
+        edit = new QLineEdit(rowWidget);
+        edit->setReadOnly(true);
+        button = new QPushButton(buttonText, rowWidget);
+        rowLayout->addWidget(edit, 1);
+        rowLayout->addWidget(button);
+        return rowWidget;
+    };
+
+    QHBoxLayout *switchKeyLayout = new QHBoxLayout();
+    switchKeyLayout->setContentsMargins(0, 0, 0, 0);
+    switchKeyLayout->setSpacing(6);
+    QLabel *switchKeyLabel = new QLabel(tr("映射开关键："), this);
+    QWidget *switchKeyRow = makeRecordRow(m_switchKeyEdit, m_switchKeyRecordBtn, QStringLiteral("Record"));
+    switchKeyLabel->setBuddy(m_switchKeyEdit);
+    m_switchKeyEdit->setToolTip(bindingDisplayToolTip(tr("全局映射开关键")));
+    m_switchKeyRecordBtn->setToolTip(recordButtonToolTip(tr("全局映射开关键"), false, QString()));
+    switchKeyLayout->addWidget(switchKeyLabel);
+    switchKeyLayout->addWidget(switchKeyRow, 1);
+    rootLayout->addLayout(switchKeyLayout);
+
     m_nodeList = new QListWidget(this);
+    m_nodeList->setMinimumHeight(90);
     m_nodeList->setToolTip(tr("显示当前脚本里的所有节点。点击列表项可切换右侧属性编辑对象。"));
     rootLayout->addWidget(m_nodeList, 1);
 
     QHBoxLayout *addLayout = new QHBoxLayout();
     m_addTypeBox = new QComboBox(this);
     m_addTypeBox->addItem(nodeTypeLabel(KeymapEditorDocument::NodeClick), KeymapEditorDocument::NodeClick);
+    m_addTypeBox->addItem(nodeTypeLabel(KeymapEditorDocument::NodeClickTwice), KeymapEditorDocument::NodeClickTwice);
+    m_addTypeBox->addItem(nodeTypeLabel(KeymapEditorDocument::NodeClickMulti), KeymapEditorDocument::NodeClickMulti);
     m_addTypeBox->addItem(nodeTypeLabel(KeymapEditorDocument::NodeDrag), KeymapEditorDocument::NodeDrag);
     m_addTypeBox->addItem(nodeTypeLabel(KeymapEditorDocument::NodeSteerWheel), KeymapEditorDocument::NodeSteerWheel);
     m_addTypeBox->addItem(nodeTypeLabel(KeymapEditorDocument::NodeAndroidKey), KeymapEditorDocument::NodeAndroidKey);
@@ -169,34 +259,26 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     separator->setFrameShape(QFrame::HLine);
     rootLayout->addWidget(separator);
 
-    m_formLayout = new QFormLayout();
+    QScrollArea *propScroll = new QScrollArea(this);
+    propScroll->setWidgetResizable(true);
+    propScroll->setFrameShape(QFrame::NoFrame);
+    QWidget *propContainer = new QWidget(propScroll);
+    m_formLayout = new QFormLayout(propContainer);
+    m_formLayout->setContentsMargins(0, 0, 4, 0);
     m_formLayout->setLabelAlignment(Qt::AlignLeft);
     m_formLayout->setFormAlignment(Qt::AlignTop);
 
-    m_commentEdit = new QLineEdit(this);
+    m_commentEdit = new QLineEdit(propContainer);
     m_commentEdit->setToolTip(tr("编辑当前节点的备注说明。只在该节点支持注释且不是只读时可修改。"));
     m_formLayout->addRow(QStringLiteral("Comment"), m_commentEdit);
 
-    m_alwaysActiveCheck = new QCheckBox(QStringLiteral("Always Active"), this);
+    m_alwaysActiveCheck = new QCheckBox(QStringLiteral("Always Active"), propContainer);
     m_alwaysActiveCheck->setToolTip(tr("让当前节点始终保持激活，不受常规切换状态影响。只有支持该属性的节点才会显示。"));
     m_formLayout->addRow(QString(), m_alwaysActiveCheck);
 
-    m_switchMapCheck = new QCheckBox(QStringLiteral("Switch Map"), this);
+    m_switchMapCheck = new QCheckBox(QStringLiteral("Switch Map"), propContainer);
     m_switchMapCheck->setToolTip(tr("把当前节点作为切换映射用的开关。只有支持该属性的节点才会显示。"));
     m_formLayout->addRow(QString(), m_switchMapCheck);
-
-    auto makeRecordRow = [this](QLineEdit *&edit, QPushButton *&button, const QString &buttonText) -> QWidget * {
-        QWidget *rowWidget = new QWidget(this);
-        QHBoxLayout *rowLayout = new QHBoxLayout(rowWidget);
-        rowLayout->setContentsMargins(0, 0, 0, 0);
-        rowLayout->setSpacing(6);
-        edit = new QLineEdit(rowWidget);
-        edit->setReadOnly(true);
-        button = new QPushButton(buttonText, rowWidget);
-        rowLayout->addWidget(edit, 1);
-        rowLayout->addWidget(button);
-        return rowWidget;
-    };
 
     m_formLayout->addRow(QStringLiteral("Primary Key"), makeRecordRow(m_primaryKeyEdit, m_primaryRecordBtn, QStringLiteral("Record")));
     m_formLayout->addRow(QStringLiteral("Left Key"), makeRecordRow(m_leftKeyEdit, m_leftRecordBtn, QStringLiteral("Record")));
@@ -214,19 +296,135 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     m_upRecordBtn->setToolTip(recordButtonToolTip(tr("上方向键位"), false, QString()));
     m_downRecordBtn->setToolTip(recordButtonToolTip(tr("下方向键位"), false, QString()));
 
-    m_androidKeySpin = new QSpinBox(this);
+    m_leftOffsetSpin = createDoubleSpinBox(propContainer, 0.001, 1.0, 4, 0.01);
+    m_rightOffsetSpin = createDoubleSpinBox(propContainer, 0.001, 1.0, 4, 0.01);
+    m_upOffsetSpin = createDoubleSpinBox(propContainer, 0.001, 1.0, 4, 0.01);
+    m_downOffsetSpin = createDoubleSpinBox(propContainer, 0.001, 1.0, 4, 0.01);
+    m_leftOffsetSpin->setToolTip(tr("方向盘向左滑动偏移比例，范围 0.001~1.0。"));
+    m_rightOffsetSpin->setToolTip(tr("方向盘向右滑动偏移比例，范围 0.001~1.0。"));
+    m_upOffsetSpin->setToolTip(tr("方向盘向上滑动偏移比例，范围 0.001~1.0。"));
+    m_downOffsetSpin->setToolTip(tr("方向盘向下滑动偏移比例，范围 0.001~1.0。"));
+    m_formLayout->addRow(QStringLiteral("Left Offset"), m_leftOffsetSpin);
+    m_formLayout->addRow(QStringLiteral("Right Offset"), m_rightOffsetSpin);
+    m_formLayout->addRow(QStringLiteral("Up Offset"), m_upOffsetSpin);
+    m_formLayout->addRow(QStringLiteral("Down Offset"), m_downOffsetSpin);
+
+    m_speedRatioXSpin = createDoubleSpinBox(propContainer, 0.001, 100.0, 3, 0.1);
+    m_speedRatioYSpin = createDoubleSpinBox(propContainer, 0.001, 100.0, 3, 0.1);
+    m_speedRatioXSpin->setToolTip(tr("视角移动水平灵敏度比例，最小值 0.001。"));
+    m_speedRatioYSpin->setToolTip(tr("视角移动垂直灵敏度比例，最小值 0.001。"));
+    m_formLayout->addRow(QStringLiteral("Speed Ratio X"), m_speedRatioXSpin);
+    m_formLayout->addRow(QStringLiteral("Speed Ratio Y"), m_speedRatioYSpin);
+
+    m_smallEyesEnableCheck = new QCheckBox(QStringLiteral("Enable Small Eyes"), propContainer);
+    m_smallEyesEnableCheck->setToolTip(tr("启用或停用鼠标视角节点的小眼睛自由视角功能。"));
+    m_formLayout->addRow(QString(), m_smallEyesEnableCheck);
+
+    m_formLayout->addRow(QStringLiteral("Small Eyes Key"), makeRecordRow(m_smallEyesKeyEdit, m_smallEyesRecordBtn, QStringLiteral("Record")));
+    m_smallEyesKeyEdit->setToolTip(bindingDisplayToolTip(tr("小眼睛键位")));
+    m_smallEyesRecordBtn->setToolTip(recordButtonToolTip(tr("小眼睛键位"), false, QString()));
+
+    auto makePosPairRow = [this, propContainer](QDoubleSpinBox *&xSpin, QDoubleSpinBox *&ySpin, const QString &tipPrefix) -> QWidget * {
+        QWidget *rowWidget = new QWidget(propContainer);
+        QHBoxLayout *rowLayout = new QHBoxLayout(rowWidget);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(4);
+        xSpin = createNormalizedCoordSpinBox(rowWidget);
+        ySpin = createNormalizedCoordSpinBox(rowWidget);
+        xSpin->setToolTip(tr("%1 X 归一化坐标（0.0000~1.0000）。").arg(tipPrefix));
+        ySpin->setToolTip(tr("%1 Y 归一化坐标（0.0000~1.0000）。").arg(tipPrefix));
+        rowLayout->addWidget(new QLabel(QStringLiteral("X:"), rowWidget));
+        rowLayout->addWidget(xSpin, 1);
+        rowLayout->addWidget(new QLabel(QStringLiteral("Y:"), rowWidget));
+        rowLayout->addWidget(ySpin, 1);
+        return rowWidget;
+    };
+
+    m_formLayout->addRow(QStringLiteral("Small Eyes Pos"), makePosPairRow(m_smallEyesPosXSpin, m_smallEyesPosYSpin, tr("小眼睛")));
+
+    m_dragStartDelaySpin = new QSpinBox(propContainer);
+    m_dragStartDelaySpin->setRange(0, 60000);
+    m_dragStartDelaySpin->setSingleStep(10);
+    m_dragStartDelaySpin->setToolTip(tr("按下后等待多少毫秒再开始滑动，0 表示立即滑动。"));
+    m_formLayout->addRow(QStringLiteral("Start Delay (ms)"), m_dragStartDelaySpin);
+
+    m_dragSpeedSpin = createDoubleSpinBox(propContainer, 0.0, 1.0, 2, 0.05);
+    m_dragSpeedSpin->setToolTip(tr("拖拽滑动速度，范围 0.00~1.00，1.00 表示最快。"));
+    m_formLayout->addRow(QStringLiteral("Drag Speed"), m_dragSpeedSpin);
+
+    m_androidKeyPresetBox = new QComboBox(propContainer);
+    const int presetCount = static_cast<int>(sizeof(kAndroidKeyPresets) / sizeof(kAndroidKeyPresets[0]));
+    for (int i = 0; i < presetCount; ++i) {
+        m_androidKeyPresetBox->addItem(QString::fromUtf8(kAndroidKeyPresets[i].label), kAndroidKeyPresets[i].code);
+    }
+    m_androidKeyPresetBox->addItem(QStringLiteral("Custom"), -1);
+    m_androidKeyPresetBox->setToolTip(tr("选择常用 Android 系统按键编码，或直接修改下方整数值。对于点击类节点，0 表示不附加系统按键。"));
+    m_formLayout->addRow(QStringLiteral("Android Key Preset"), m_androidKeyPresetBox);
+
+    m_androidKeySpin = new QSpinBox(propContainer);
     m_androidKeySpin->setRange(0, 500);
-    m_androidKeySpin->setToolTip(tr("设置当前节点要发送的 Android KeyCode 数值。只有 Android Key 节点才会显示。"));
-    m_formLayout->addRow(QStringLiteral("Android Key"), m_androidKeySpin);
+    m_androidKeySpin->setToolTip(tr("设置当前节点发送的 Android KeyCode 数值（0~500）。对于点击/双击节点，0 表示不附加系统按键。"));
+    m_formLayout->addRow(QStringLiteral("Android Key Code"), m_androidKeySpin);
 
-    m_primaryPosLabel = new QLabel(this);
-    m_secondaryPosLabel = new QLabel(this);
-    m_smallEyesPosLabel = new QLabel(this);
-    m_formLayout->addRow(QStringLiteral("Primary Pos"), m_primaryPosLabel);
-    m_formLayout->addRow(QStringLiteral("Secondary Pos"), m_secondaryPosLabel);
-    m_formLayout->addRow(QStringLiteral("SmallEyes Pos"), m_smallEyesPosLabel);
+    m_formLayout->addRow(QStringLiteral("Primary Pos"), makePosPairRow(m_primaryPosXSpin, m_primaryPosYSpin, tr("主位置")));
+    m_formLayout->addRow(QStringLiteral("End Pos"), makePosPairRow(m_secondaryPosXSpin, m_secondaryPosYSpin, tr("终点位置")));
 
-    rootLayout->addLayout(m_formLayout);
+    m_multiStepContainer = new QWidget(propContainer);
+    QVBoxLayout *multiStepLayout = new QVBoxLayout(m_multiStepContainer);
+    multiStepLayout->setContentsMargins(0, 0, 0, 0);
+    multiStepLayout->setSpacing(4);
+
+    m_multiStepList = new QListWidget(m_multiStepContainer);
+    m_multiStepList->setMinimumHeight(80);
+    m_multiStepList->setMaximumHeight(110);
+    m_multiStepList->setToolTip(tr("显示当前多点连击节点的所有执行步骤。点击任意步骤或拖动画面标记均可编辑该步延时与坐标。"));
+    multiStepLayout->addWidget(m_multiStepList);
+
+    QHBoxLayout *stepBtnLayout = new QHBoxLayout();
+    stepBtnLayout->setContentsMargins(0, 0, 0, 0);
+    stepBtnLayout->setSpacing(4);
+    m_addStepBtn = new QPushButton(QStringLiteral("Add"), m_multiStepContainer);
+    m_removeStepBtn = new QPushButton(QStringLiteral("Remove"), m_multiStepContainer);
+    m_moveStepUpBtn = new QPushButton(QStringLiteral("Up"), m_multiStepContainer);
+    m_moveStepDownBtn = new QPushButton(QStringLiteral("Down"), m_multiStepContainer);
+    m_addStepBtn->setToolTip(tr("在列表末尾新增一个连击步骤（最多 50 步）。"));
+    m_removeStepBtn->setToolTip(tr("删除当前选中的连击步骤（至少保留 1 步）。"));
+    m_moveStepUpBtn->setToolTip(tr("将当前步骤在执行顺序中上移一位。"));
+    m_moveStepDownBtn->setToolTip(tr("将当前步骤在执行顺序中下移一位。"));
+    stepBtnLayout->addWidget(m_addStepBtn);
+    stepBtnLayout->addWidget(m_removeStepBtn);
+    stepBtnLayout->addWidget(m_moveStepUpBtn);
+    stepBtnLayout->addWidget(m_moveStepDownBtn);
+    multiStepLayout->addLayout(stepBtnLayout);
+
+    QHBoxLayout *stepDelayLayout = new QHBoxLayout();
+    stepDelayLayout->setContentsMargins(0, 0, 0, 0);
+    stepDelayLayout->setSpacing(4);
+    m_multiStepDelaySpin = new QSpinBox(m_multiStepContainer);
+    m_multiStepDelaySpin->setRange(0, 60000);
+    m_multiStepDelaySpin->setSingleStep(10);
+    m_multiStepDelaySpin->setToolTip(tr("设置当前步骤相对于按键触发时的等待延时（毫秒）。"));
+    stepDelayLayout->addWidget(new QLabel(QStringLiteral("Delay (ms):"), m_multiStepContainer));
+    stepDelayLayout->addWidget(m_multiStepDelaySpin, 1);
+    multiStepLayout->addLayout(stepDelayLayout);
+
+    QHBoxLayout *stepPosLayout = new QHBoxLayout();
+    stepPosLayout->setContentsMargins(0, 0, 0, 0);
+    stepPosLayout->setSpacing(4);
+    m_multiStepPosXSpin = createNormalizedCoordSpinBox(m_multiStepContainer);
+    m_multiStepPosYSpin = createNormalizedCoordSpinBox(m_multiStepContainer);
+    m_multiStepPosXSpin->setToolTip(tr("当前步骤的归一化 X 坐标（0.0000~1.0000）。"));
+    m_multiStepPosYSpin->setToolTip(tr("当前步骤的归一化 Y 坐标（0.0000~1.0000）。"));
+    stepPosLayout->addWidget(new QLabel(QStringLiteral("X:"), m_multiStepContainer));
+    stepPosLayout->addWidget(m_multiStepPosXSpin, 1);
+    stepPosLayout->addWidget(new QLabel(QStringLiteral("Y:"), m_multiStepContainer));
+    stepPosLayout->addWidget(m_multiStepPosYSpin, 1);
+    multiStepLayout->addLayout(stepPosLayout);
+
+    m_formLayout->addRow(QStringLiteral("Click Steps"), m_multiStepContainer);
+
+    propScroll->setWidget(propContainer);
+    rootLayout->addWidget(propScroll, 2);
 
     m_recordingHintLabel = new QLabel(this);
     m_recordingHintLabel->hide();
@@ -234,10 +432,13 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
 
     QHBoxLayout *bottomLayout = new QHBoxLayout();
     m_saveBtn = new QPushButton(QStringLiteral("Save && Apply"), this);
+    m_saveAsBtn = new QPushButton(QStringLiteral("Save As..."), this);
     m_discardBtn = new QPushButton(QStringLiteral("Discard"), this);
     m_saveBtn->setToolTip(tr("保存当前脚本修改并立即重新应用到当前视频窗口。"));
+    m_saveAsBtn->setToolTip(tr("将当前键位脚本另存为新的 .json 文件并绑定到当前视频窗口。"));
     m_discardBtn->setToolTip(tr("放弃尚未保存的修改，恢复到上次已应用的脚本内容。"));
     bottomLayout->addWidget(m_saveBtn, 1);
+    bottomLayout->addWidget(m_saveAsBtn, 1);
     bottomLayout->addWidget(m_discardBtn, 1);
     rootLayout->addLayout(bottomLayout);
 
@@ -288,12 +489,162 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
             m_document->setSwitchMap(m_selectedNodeId, checked);
         }
     });
+
+    connect(m_androidKeyPresetBox, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (!m_document || m_selectedNodeId < 0 || index < 0) {
+            return;
+        }
+        const int code = m_androidKeyPresetBox->itemData(index).toInt();
+        if (code >= 0) {
+            m_document->setAndroidKey(m_selectedNodeId, code);
+        }
+    });
     connect(m_androidKeySpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, [this](int value) {
         if (m_document && m_selectedNodeId >= 0) {
             m_document->setAndroidKey(m_selectedNodeId, value);
         }
     });
 
+    auto connectSteerOffsetChanged = [this](QDoubleSpinBox *spin) {
+        connect(spin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, [this](double) {
+            if (!m_document || m_selectedNodeId < 0) {
+                return;
+            }
+            m_document->setSteerWheelOffsets(
+                m_selectedNodeId,
+                m_leftOffsetSpin->value(),
+                m_rightOffsetSpin->value(),
+                m_upOffsetSpin->value(),
+                m_downOffsetSpin->value());
+        });
+    };
+    connectSteerOffsetChanged(m_leftOffsetSpin);
+    connectSteerOffsetChanged(m_rightOffsetSpin);
+    connectSteerOffsetChanged(m_upOffsetSpin);
+    connectSteerOffsetChanged(m_downOffsetSpin);
+
+    auto connectMouseSpeedChanged = [this](QDoubleSpinBox *spin) {
+        connect(spin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, [this](double) {
+            if (!m_document || m_selectedNodeId < 0) {
+                return;
+            }
+            m_document->setMouseMoveSpeed(
+                m_selectedNodeId,
+                m_speedRatioXSpin->value(),
+                m_speedRatioYSpin->value());
+        });
+    };
+    connectMouseSpeedChanged(m_speedRatioXSpin);
+    connectMouseSpeedChanged(m_speedRatioYSpin);
+
+    connect(m_smallEyesEnableCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_document && m_selectedNodeId >= 0) {
+            m_document->setSmallEyesEnabled(m_selectedNodeId, checked);
+        }
+    });
+
+    auto connectDragParamChanged = [this]() {
+        if (!m_document || m_selectedNodeId < 0) {
+            return;
+        }
+        m_document->setDragParams(m_selectedNodeId, m_dragStartDelaySpin->value(), m_dragSpeedSpin->value());
+    };
+    connect(m_dragStartDelaySpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, [connectDragParamChanged](int) {
+        connectDragParamChanged();
+    });
+    connect(m_dragSpeedSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, [connectDragParamChanged](double) {
+        connectDragParamChanged();
+    });
+
+    auto connectPosPairChanged = [this](QDoubleSpinBox *xSpin, QDoubleSpinBox *ySpin, KeymapEditorDocument::HandleRole role) {
+        auto applyPos = [this, xSpin, ySpin, role](double) {
+            if (!m_document || m_selectedNodeId < 0) {
+                return;
+            }
+            m_document->setHandlePosition(m_selectedNodeId, role, QPointF(xSpin->value(), ySpin->value()));
+        };
+        connect(xSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, applyPos);
+        connect(ySpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, applyPos);
+    };
+    connectPosPairChanged(m_primaryPosXSpin, m_primaryPosYSpin, KeymapEditorDocument::HandlePrimaryPos);
+    connectPosPairChanged(m_secondaryPosXSpin, m_secondaryPosYSpin, KeymapEditorDocument::HandleSecondaryPos);
+    connectPosPairChanged(m_smallEyesPosXSpin, m_smallEyesPosYSpin, KeymapEditorDocument::HandleSmallEyesPos);
+
+    connect(m_multiStepList, &QListWidget::currentRowChanged, this, [this](int row) {
+        m_selectedStepIndex = row;
+        if (!m_document || m_selectedNodeId < 0) {
+            return;
+        }
+        refreshMultiStepControls(m_document->nodeInfo(m_selectedNodeId));
+    });
+    connect(m_addStepBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_document || m_selectedNodeId < 0) {
+            return;
+        }
+        const KeymapEditorDocument::NodeInfo info = m_document->nodeInfo(m_selectedNodeId);
+        QPointF anchor(0.5, 0.5);
+        if (!info.clickSteps.isEmpty()) {
+            const QPointF last = info.clickSteps.last().pos;
+            anchor = QPointF(qBound(0.0, last.x() + 0.04, 1.0), last.y());
+        }
+        const int newIdx = m_document->addClickMultiStep(m_selectedNodeId, 100, anchor);
+        if (newIdx >= 0) {
+            m_selectedStepIndex = newIdx;
+            refreshMultiStepControls(m_document->nodeInfo(m_selectedNodeId));
+        }
+    });
+    connect(m_removeStepBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_document || m_selectedNodeId < 0 || m_selectedStepIndex < 0) {
+            return;
+        }
+        const int target = m_selectedStepIndex;
+        if (m_document->removeClickMultiStep(m_selectedNodeId, target)) {
+            const KeymapEditorDocument::NodeInfo updated = m_document->nodeInfo(m_selectedNodeId);
+            m_selectedStepIndex = updated.clickSteps.isEmpty() ? -1 : qMin(target, updated.clickSteps.size() - 1);
+            refreshMultiStepControls(updated);
+        }
+    });
+    connect(m_moveStepUpBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_document || m_selectedNodeId < 0 || m_selectedStepIndex <= 0) {
+            return;
+        }
+        const int target = m_selectedStepIndex - 1;
+        if (m_document->moveClickMultiStep(m_selectedNodeId, m_selectedStepIndex, target)) {
+            m_selectedStepIndex = target;
+            refreshMultiStepControls(m_document->nodeInfo(m_selectedNodeId));
+        }
+    });
+    connect(m_moveStepDownBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_document || m_selectedNodeId < 0 || m_selectedStepIndex < 0) {
+            return;
+        }
+        const int target = m_selectedStepIndex + 1;
+        if (m_document->moveClickMultiStep(m_selectedNodeId, m_selectedStepIndex, target)) {
+            m_selectedStepIndex = target;
+            refreshMultiStepControls(m_document->nodeInfo(m_selectedNodeId));
+        }
+    });
+    connect(m_multiStepDelaySpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, [this](int delayMs) {
+        if (!m_document || m_selectedNodeId < 0 || m_selectedStepIndex < 0) {
+            return;
+        }
+        m_document->setClickMultiStepDelay(m_selectedNodeId, m_selectedStepIndex, delayMs);
+    });
+    auto applyMultiStepPos = [this](double) {
+        if (!m_document || m_selectedNodeId < 0 || m_selectedStepIndex < 0) {
+            return;
+        }
+        m_document->setClickMultiStepPos(
+            m_selectedNodeId,
+            m_selectedStepIndex,
+            QPointF(m_multiStepPosXSpin->value(), m_multiStepPosYSpin->value()));
+    };
+    connect(m_multiStepPosXSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, applyMultiStepPos);
+    connect(m_multiStepPosYSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this, applyMultiStepPos);
+
+    connect(m_switchKeyRecordBtn, &QPushButton::clicked, this, [this]() {
+        setRecordingState(true, -1, KeymapEditorDocument::BindingSwitchKey, QStringLiteral("Press key or mouse button for switch key"));
+    });
     connect(m_primaryRecordBtn, &QPushButton::clicked, this, [this]() {
         setRecordingState(true, m_selectedNodeId, KeymapEditorDocument::BindingPrimary, QStringLiteral("Press key or mouse button for primary binding"));
     });
@@ -309,7 +660,12 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     connect(m_downRecordBtn, &QPushButton::clicked, this, [this]() {
         setRecordingState(true, m_selectedNodeId, KeymapEditorDocument::BindingSteerDown, QStringLiteral("Press key or mouse button for down binding"));
     });
+    connect(m_smallEyesRecordBtn, &QPushButton::clicked, this, [this]() {
+        setRecordingState(true, m_selectedNodeId, KeymapEditorDocument::BindingSmallEyes, QStringLiteral("Press key or mouse button for smallEyes binding"));
+    });
+
     connect(m_saveBtn, &QPushButton::clicked, this, &KeymapEditorPanel::saveRequested);
+    connect(m_saveAsBtn, &QPushButton::clicked, this, &KeymapEditorPanel::saveAsRequested);
     connect(m_discardBtn, &QPushButton::clicked, this, &KeymapEditorPanel::discardRequested);
 
     setCloseShortcut(m_closeKeySequence);
@@ -340,6 +696,9 @@ void KeymapEditorPanel::setDocument(KeymapEditorDocument *document)
     if (m_document) {
         connect(m_document, &KeymapEditorDocument::documentReset, this, &KeymapEditorPanel::rebuildNodeList);
         connect(m_document, &KeymapEditorDocument::nodeListChanged, this, &KeymapEditorPanel::rebuildNodeList);
+        connect(m_document, &KeymapEditorDocument::switchKeyChanged, this, [this](const QString &) {
+            refreshSwitchKeyDisplay();
+        });
         connect(m_document, &KeymapEditorDocument::nodeChanged, this, [this](int nodeId) {
             if (nodeId == m_selectedNodeId) {
                 refreshSelection();
@@ -366,6 +725,17 @@ void KeymapEditorPanel::setSelectedNodeId(int nodeId)
 int KeymapEditorPanel::selectedNodeId() const
 {
     return m_selectedNodeId;
+}
+
+void KeymapEditorPanel::selectMultiStepIndex(int stepIndex)
+{
+    m_selectedStepIndex = stepIndex;
+    if (m_document && m_selectedNodeId >= 0) {
+        const KeymapEditorDocument::NodeInfo info = m_document->nodeInfo(m_selectedNodeId);
+        if (info.supportsClickMultiSteps) {
+            refreshMultiStepControls(info);
+        }
+    }
 }
 
 void KeymapEditorPanel::setScriptDisplayName(const QString &displayName)
@@ -398,7 +768,10 @@ void KeymapEditorPanel::setCloseShortcut(const QKeySequence &shortcut)
 
 bool KeymapEditorPanel::eventFilter(QObject *watched, QEvent *event)
 {
-    if (!m_recordingActive || m_selectedNodeId < 0) {
+    if (!m_recordingActive) {
+        return QWidget::eventFilter(watched, event);
+    }
+    if (m_recordingField != KeymapEditorDocument::BindingSwitchKey && m_recordingNodeId < 0) {
         return QWidget::eventFilter(watched, event);
     }
 
@@ -509,7 +882,12 @@ void KeymapEditorPanel::rebuildNodeList()
 {
     const QSignalBlocker blocker(m_nodeList);
     m_nodeList->clear();
+    refreshSwitchKeyDisplay();
+
     if (!m_document) {
+        m_addNodeBtn->setEnabled(false);
+        m_saveBtn->setEnabled(false);
+        m_saveAsBtn->setEnabled(false);
         refreshSelection();
         return;
     }
@@ -528,33 +906,85 @@ void KeymapEditorPanel::rebuildNodeList()
     if (selectedRow >= 0) {
         m_nodeList->setCurrentRow(selectedRow);
     }
-    m_addNodeBtn->setEnabled(m_document != nullptr);
+    m_addNodeBtn->setEnabled(true);
+    m_saveBtn->setEnabled(true);
+    m_saveAsBtn->setEnabled(true);
     refreshSelection();
+}
+
+void KeymapEditorPanel::refreshSwitchKeyDisplay()
+{
+    if (!m_switchKeyEdit || !m_switchKeyRecordBtn) {
+        return;
+    }
+    const bool hasDoc = m_document && m_document->hasLoadedDocument();
+    m_switchKeyEdit->setText(hasDoc ? KeymapKeyCodec::displayStringForJsonKey(m_document->switchKey()) : QString());
+    m_switchKeyRecordBtn->setEnabled(hasDoc);
 }
 
 void KeymapEditorPanel::refreshSelection()
 {
+    refreshSwitchKeyDisplay();
+
     KeymapEditorDocument::NodeInfo info;
     if (m_document && m_selectedNodeId >= 0) {
         info = m_document->nodeInfo(m_selectedNodeId);
     }
 
-    const bool hasSelection = info.id >= 0;
-    const QSignalBlocker commentBlocker(m_commentEdit);
-    const QSignalBlocker alwaysActiveBlocker(m_alwaysActiveCheck);
-    const QSignalBlocker switchMapBlocker(m_switchMapCheck);
-    const QSignalBlocker androidKeyBlocker(m_androidKeySpin);
+    if (!info.supportsClickMultiSteps) {
+        m_lastMultiStepNodeId = -1;
+        m_selectedStepIndex = -1;
+    } else if (info.id != m_lastMultiStepNodeId) {
+        m_lastMultiStepNodeId = info.id;
+        m_selectedStepIndex = info.clickSteps.isEmpty() ? -1 : 0;
+    }
 
-    m_commentEdit->setText(info.comment);
-    m_alwaysActiveCheck->setChecked(info.alwaysActive);
-    m_switchMapCheck->setChecked(info.switchMap);
+    const bool hasSelection = info.id >= 0;
+    {
+        const QSignalBlocker commentBlocker(m_commentEdit);
+        if (m_commentEdit->text() != info.comment) {
+            m_commentEdit->setText(info.comment);
+        }
+    }
+    {
+        const QSignalBlocker alwaysActiveBlocker(m_alwaysActiveCheck);
+        m_alwaysActiveCheck->setChecked(info.alwaysActive);
+    }
+    {
+        const QSignalBlocker switchMapBlocker(m_switchMapCheck);
+        m_switchMapCheck->setChecked(info.switchMap);
+    }
+
     m_primaryKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.primaryKey));
     m_leftKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.leftKey));
     m_rightKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.rightKey));
     m_upKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.upKey));
     m_downKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.downKey));
-    m_androidKeySpin->setValue(info.androidKey);
-    refreshPositionLabels(info);
+
+    syncDoubleSpinBoxValue(m_leftOffsetSpin, info.leftOffset);
+    syncDoubleSpinBoxValue(m_rightOffsetSpin, info.rightOffset);
+    syncDoubleSpinBoxValue(m_upOffsetSpin, info.upOffset);
+    syncDoubleSpinBoxValue(m_downOffsetSpin, info.downOffset);
+
+    syncDoubleSpinBoxValue(m_speedRatioXSpin, info.speedRatioX);
+    syncDoubleSpinBoxValue(m_speedRatioYSpin, info.speedRatioY);
+    {
+        const QSignalBlocker smallEyesBlocker(m_smallEyesEnableCheck);
+        m_smallEyesEnableCheck->setChecked(info.smallEyesEnabled);
+    }
+    m_smallEyesKeyEdit->setText(info.smallEyesEnabled
+        ? KeymapKeyCodec::displayStringForJsonKey(info.smallEyesKey)
+        : QString());
+
+    {
+        const QSignalBlocker dragDelayBlocker(m_dragStartDelaySpin);
+        m_dragStartDelaySpin->setValue(info.startDelay);
+    }
+    syncDoubleSpinBoxValue(m_dragSpeedSpin, info.dragSpeed);
+
+    refreshAndroidKeyControls(info);
+    refreshPositionSpinBoxes(info);
+    refreshMultiStepControls(info);
     refreshPropertyVisibility(info);
 
     m_deleteNodeBtn->setEnabled(hasSelection && info.canDelete);
@@ -563,6 +993,7 @@ void KeymapEditorPanel::refreshSelection()
     m_rightRecordBtn->setEnabled(hasSelection && info.supportsDirectionalKeys && !info.readOnly);
     m_upRecordBtn->setEnabled(hasSelection && info.supportsDirectionalKeys && !info.readOnly);
     m_downRecordBtn->setEnabled(hasSelection && info.supportsDirectionalKeys && !info.readOnly);
+    m_smallEyesRecordBtn->setEnabled(hasSelection && info.supportsMouseMoveParams && info.smallEyesEnabled && !info.readOnly);
     updateRecordingButtons();
 }
 
@@ -588,28 +1019,154 @@ void KeymapEditorPanel::setFormRowVisible(QWidget *field, bool visible)
 void KeymapEditorPanel::refreshPropertyVisibility(const KeymapEditorDocument::NodeInfo &info)
 {
     const bool hasSelection = info.id >= 0;
-    m_commentEdit->setEnabled(hasSelection && info.supportsComment && !info.readOnly);
+    const bool editable = hasSelection && !info.readOnly;
+
+    m_commentEdit->setEnabled(editable && info.supportsComment);
+    setFormRowVisible(m_commentEdit, hasSelection && info.supportsComment);
+
     setFormRowVisible(m_alwaysActiveCheck, hasSelection && info.supportsAlwaysActive);
-    m_alwaysActiveCheck->setEnabled(hasSelection && info.supportsAlwaysActive && !info.readOnly);
+    m_alwaysActiveCheck->setEnabled(editable && info.supportsAlwaysActive);
+
     setFormRowVisible(m_switchMapCheck, hasSelection && info.supportsSwitchMap);
-    m_switchMapCheck->setEnabled(hasSelection && info.supportsSwitchMap && !info.readOnly);
+    m_switchMapCheck->setEnabled(editable && info.supportsSwitchMap);
 
     setFormRowVisible(m_primaryKeyEdit->parentWidget(), hasSelection && info.supportsPrimaryKey);
     setFormRowVisible(m_leftKeyEdit->parentWidget(), hasSelection && info.supportsDirectionalKeys);
     setFormRowVisible(m_rightKeyEdit->parentWidget(), hasSelection && info.supportsDirectionalKeys);
     setFormRowVisible(m_upKeyEdit->parentWidget(), hasSelection && info.supportsDirectionalKeys);
     setFormRowVisible(m_downKeyEdit->parentWidget(), hasSelection && info.supportsDirectionalKeys);
-    setFormRowVisible(m_androidKeySpin, hasSelection && info.supportsAndroidKey);
-    setFormRowVisible(m_primaryPosLabel, hasSelection && info.hasPrimaryPos);
-    setFormRowVisible(m_secondaryPosLabel, hasSelection && info.hasSecondaryPos);
-    setFormRowVisible(m_smallEyesPosLabel, hasSelection && info.hasSmallEyesPos);
+
+    const bool showSteerOffsets = hasSelection && info.supportsSteerOffsets;
+    setFormRowVisible(m_leftOffsetSpin, showSteerOffsets);
+    setFormRowVisible(m_rightOffsetSpin, showSteerOffsets);
+    setFormRowVisible(m_upOffsetSpin, showSteerOffsets);
+    setFormRowVisible(m_downOffsetSpin, showSteerOffsets);
+    m_leftOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
+    m_rightOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
+    m_upOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
+    m_downOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
+
+    const bool showMouseMove = hasSelection && info.supportsMouseMoveParams;
+    const bool showSmallEyesFields = showMouseMove && info.smallEyesEnabled;
+    setFormRowVisible(m_speedRatioXSpin, showMouseMove);
+    setFormRowVisible(m_speedRatioYSpin, showMouseMove);
+    setFormRowVisible(m_smallEyesEnableCheck, showMouseMove);
+    setFormRowVisible(m_smallEyesKeyEdit->parentWidget(), showSmallEyesFields);
+    setFormRowVisible(m_smallEyesPosXSpin->parentWidget(), showSmallEyesFields && info.hasSmallEyesPos);
+    m_speedRatioXSpin->setEnabled(editable && info.supportsMouseMoveParams);
+    m_speedRatioYSpin->setEnabled(editable && info.supportsMouseMoveParams);
+    m_smallEyesEnableCheck->setEnabled(editable && info.supportsMouseMoveParams);
+    m_smallEyesPosXSpin->setEnabled(editable && showSmallEyesFields);
+    m_smallEyesPosYSpin->setEnabled(editable && showSmallEyesFields);
+
+    const bool showDrag = hasSelection && info.supportsDragParams;
+    setFormRowVisible(m_dragStartDelaySpin, showDrag);
+    setFormRowVisible(m_dragSpeedSpin, showDrag);
+    m_dragStartDelaySpin->setEnabled(editable && info.supportsDragParams);
+    m_dragSpeedSpin->setEnabled(editable && info.supportsDragParams);
+
+    const bool showAndroidKey = hasSelection && info.supportsAndroidKey;
+    setFormRowVisible(m_androidKeyPresetBox, showAndroidKey);
+    setFormRowVisible(m_androidKeySpin, showAndroidKey);
+    m_androidKeyPresetBox->setEnabled(editable && info.supportsAndroidKey);
+    m_androidKeySpin->setEnabled(editable && info.supportsAndroidKey);
+
+    const bool showPrimaryPos = hasSelection && info.hasPrimaryPos;
+    const bool showSecondaryPos = hasSelection && info.hasSecondaryPos;
+    setFormRowVisible(m_primaryPosXSpin->parentWidget(), showPrimaryPos);
+    setFormRowVisible(m_secondaryPosXSpin->parentWidget(), showSecondaryPos);
+    m_primaryPosXSpin->setEnabled(editable && info.hasPrimaryPos);
+    m_primaryPosYSpin->setEnabled(editable && info.hasPrimaryPos);
+    m_secondaryPosXSpin->setEnabled(editable && info.hasSecondaryPos);
+    m_secondaryPosYSpin->setEnabled(editable && info.hasSecondaryPos);
+
+    const bool showMultiSteps = hasSelection && info.supportsClickMultiSteps;
+    setFormRowVisible(m_multiStepContainer, showMultiSteps);
+    m_multiStepContainer->setEnabled(editable && info.supportsClickMultiSteps);
 }
 
-void KeymapEditorPanel::refreshPositionLabels(const KeymapEditorDocument::NodeInfo &info)
+void KeymapEditorPanel::refreshPositionSpinBoxes(const KeymapEditorDocument::NodeInfo &info)
 {
-    m_primaryPosLabel->setText(info.hasPrimaryPos ? formatPointLabel(info.primaryPos) : QStringLiteral("-"));
-    m_secondaryPosLabel->setText(info.hasSecondaryPos ? formatPointLabel(info.secondaryPos) : QStringLiteral("-"));
-    m_smallEyesPosLabel->setText(info.hasSmallEyesPos ? formatPointLabel(info.smallEyesPos) : QStringLiteral("-"));
+    syncDoubleSpinBoxValue(m_primaryPosXSpin, info.hasPrimaryPos ? info.primaryPos.x() : 0.0);
+    syncDoubleSpinBoxValue(m_primaryPosYSpin, info.hasPrimaryPos ? info.primaryPos.y() : 0.0);
+    syncDoubleSpinBoxValue(m_secondaryPosXSpin, info.hasSecondaryPos ? info.secondaryPos.x() : 0.0);
+    syncDoubleSpinBoxValue(m_secondaryPosYSpin, info.hasSecondaryPos ? info.secondaryPos.y() : 0.0);
+    syncDoubleSpinBoxValue(m_smallEyesPosXSpin, info.hasSmallEyesPos ? info.smallEyesPos.x() : 0.0);
+    syncDoubleSpinBoxValue(m_smallEyesPosYSpin, info.hasSmallEyesPos ? info.smallEyesPos.y() : 0.0);
+}
+
+void KeymapEditorPanel::refreshAndroidKeyControls(const KeymapEditorDocument::NodeInfo &info)
+{
+    const QSignalBlocker spinBlocker(m_androidKeySpin);
+    const QSignalBlocker presetBlocker(m_androidKeyPresetBox);
+
+    m_androidKeySpin->setValue(info.androidKey);
+    int matchedPresetIndex = -1;
+    int customIndex = -1;
+    for (int i = 0; i < m_androidKeyPresetBox->count(); ++i) {
+        const int code = m_androidKeyPresetBox->itemData(i).toInt();
+        if (code == info.androidKey) {
+            matchedPresetIndex = i;
+            break;
+        }
+        if (code < 0) {
+            customIndex = i;
+        }
+    }
+    if (matchedPresetIndex >= 0) {
+        m_androidKeyPresetBox->setCurrentIndex(matchedPresetIndex);
+    } else if (customIndex >= 0) {
+        m_androidKeyPresetBox->setCurrentIndex(customIndex);
+    }
+}
+
+void KeymapEditorPanel::refreshMultiStepControls(const KeymapEditorDocument::NodeInfo &info)
+{
+    const QSignalBlocker listBlocker(m_multiStepList);
+    m_multiStepList->clear();
+
+    if (!info.supportsClickMultiSteps || info.clickSteps.isEmpty()) {
+        m_selectedStepIndex = -1;
+        m_addStepBtn->setEnabled(info.supportsClickMultiSteps && !info.readOnly);
+        m_removeStepBtn->setEnabled(false);
+        m_moveStepUpBtn->setEnabled(false);
+        m_moveStepDownBtn->setEnabled(false);
+        m_multiStepDelaySpin->setEnabled(false);
+        m_multiStepPosXSpin->setEnabled(false);
+        m_multiStepPosYSpin->setEnabled(false);
+        return;
+    }
+
+    if (m_selectedStepIndex < 0 || m_selectedStepIndex >= info.clickSteps.size()) {
+        m_selectedStepIndex = 0;
+    }
+
+    for (int i = 0; i < info.clickSteps.size(); ++i) {
+        const KeymapEditorDocument::DelayClickStep &step = info.clickSteps.at(i);
+        m_multiStepList->addItem(QStringLiteral("#%1  %2 ms  (%3, %4)")
+            .arg(i + 1)
+            .arg(step.delay)
+            .arg(step.pos.x(), 0, 'f', 3)
+            .arg(step.pos.y(), 0, 'f', 3));
+    }
+    m_multiStepList->setCurrentRow(m_selectedStepIndex);
+
+    const KeymapEditorDocument::DelayClickStep &selectedStep = info.clickSteps.at(m_selectedStepIndex);
+    {
+        const QSignalBlocker delayBlocker(m_multiStepDelaySpin);
+        m_multiStepDelaySpin->setValue(selectedStep.delay);
+    }
+    syncDoubleSpinBoxValue(m_multiStepPosXSpin, selectedStep.pos.x());
+    syncDoubleSpinBoxValue(m_multiStepPosYSpin, selectedStep.pos.y());
+
+    const bool editable = !info.readOnly;
+    m_addStepBtn->setEnabled(editable && info.clickSteps.size() < MAX_DELAY_CLICK_NODES);
+    m_removeStepBtn->setEnabled(editable && info.clickSteps.size() > 1 && m_selectedStepIndex >= 0);
+    m_moveStepUpBtn->setEnabled(editable && m_selectedStepIndex > 0);
+    m_moveStepDownBtn->setEnabled(editable && m_selectedStepIndex >= 0 && m_selectedStepIndex + 1 < info.clickSteps.size());
+    m_multiStepDelaySpin->setEnabled(editable);
+    m_multiStepPosXSpin->setEnabled(editable);
+    m_multiStepPosYSpin->setEnabled(editable);
 }
 
 void KeymapEditorPanel::setRecordingState(bool enabled, int nodeId, KeymapEditorDocument::KeyBindingField field, const QString &title)
@@ -627,7 +1184,7 @@ void KeymapEditorPanel::setRecordingState(bool enabled, int nodeId, KeymapEditor
         return;
     }
 
-    if (!m_document || nodeId < 0) {
+    if (!m_document || (field != KeymapEditorDocument::BindingSwitchKey && nodeId < 0)) {
         return;
     }
 
@@ -647,7 +1204,10 @@ void KeymapEditorPanel::setRecordingState(bool enabled, int nodeId, KeymapEditor
 
 void KeymapEditorPanel::applyRecordedJsonKey(const QString &jsonKey)
 {
-    if (!m_document || !m_recordingActive || m_recordingNodeId < 0) {
+    if (!m_document || !m_recordingActive) {
+        return;
+    }
+    if (m_recordingField != KeymapEditorDocument::BindingSwitchKey && m_recordingNodeId < 0) {
         return;
     }
     m_document->setKeyBinding(m_recordingNodeId, m_recordingField, jsonKey);
@@ -657,34 +1217,35 @@ void KeymapEditorPanel::applyRecordedJsonKey(const QString &jsonKey)
 void KeymapEditorPanel::updateRecordingButtons()
 {
     const QString idleText = QStringLiteral("Record");
+    const bool switchListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingSwitchKey;
     const bool primaryListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingPrimary;
     const bool leftListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingSteerLeft;
     const bool rightListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingSteerRight;
     const bool upListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingSteerUp;
     const bool downListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingSteerDown;
+    const bool smallEyesListening = m_recordingActive && m_recordingField == KeymapEditorDocument::BindingSmallEyes;
 
+    m_switchKeyRecordBtn->setText(switchListening ? QStringLiteral("Listening...") : idleText);
     m_primaryRecordBtn->setText(primaryListening ? QStringLiteral("Listening...") : idleText);
     m_leftRecordBtn->setText(leftListening ? QStringLiteral("Listening...") : idleText);
     m_rightRecordBtn->setText(rightListening ? QStringLiteral("Listening...") : idleText);
     m_upRecordBtn->setText(upListening ? QStringLiteral("Listening...") : idleText);
     m_downRecordBtn->setText(downListening ? QStringLiteral("Listening...") : idleText);
+    m_smallEyesRecordBtn->setText(smallEyesListening ? QStringLiteral("Listening...") : idleText);
 
     const QString closeShortcutText = shortcutDisplayText(m_closeKeySequence);
+    m_switchKeyRecordBtn->setToolTip(recordButtonToolTip(tr("全局映射开关键"), switchListening, closeShortcutText));
     m_primaryRecordBtn->setToolTip(recordButtonToolTip(tr("主键位"), primaryListening, closeShortcutText));
     m_leftRecordBtn->setToolTip(recordButtonToolTip(tr("左方向键位"), leftListening, closeShortcutText));
     m_rightRecordBtn->setToolTip(recordButtonToolTip(tr("右方向键位"), rightListening, closeShortcutText));
     m_upRecordBtn->setToolTip(recordButtonToolTip(tr("上方向键位"), upListening, closeShortcutText));
     m_downRecordBtn->setToolTip(recordButtonToolTip(tr("下方向键位"), downListening, closeShortcutText));
+    m_smallEyesRecordBtn->setToolTip(recordButtonToolTip(tr("小眼睛键位"), smallEyesListening, closeShortcutText));
 }
 
 bool KeymapEditorPanel::matchesCloseShortcut(const QKeyEvent *keyEvent) const
 {
     return keyEventMatchesShortcut(keyEvent, m_closeKeySequence);
-}
-
-QString KeymapEditorPanel::formatPointLabel(const QPointF &point) const
-{
-    return QStringLiteral("(%1, %2)").arg(point.x(), 0, 'f', 3).arg(point.y(), 0, 'f', 3);
 }
 
 bool KeymapEditorPanel::hasMouseMoveNode() const

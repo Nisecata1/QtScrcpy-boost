@@ -44,6 +44,7 @@ public:
     void setKeymapEditorShortcut(const QKeySequence &shortcut);
     void setGameMouseLockShortcut(const QKeySequence &shortcut);
     void setScriptBinding(const QString &filePath, const QString &displayName, const QString &json);
+    void setDefaultKeymapDirectory(const QString &directory);
     void setStatsOverlayConfig(bool showFps, bool showBitRate);
     QRect getGrabCursorRect();
     const QSize &frameSize();
@@ -55,6 +56,7 @@ public:
 
 signals:
     void restartServiceRequested(const QString &serial);
+    void scriptFileSaved(const QString &filePath);
 
 private:
     void onFrame(int width, int height, uint8_t* dataY, uint8_t* dataU, uint8_t* dataV,
@@ -117,6 +119,7 @@ private:
     void enterKeymapEditor();
     void shutdownKeymapEditor(bool promptForUnsavedChanges);
     bool saveAndApplyKeymapEditor();
+    bool saveAsAndApplyKeymapEditor();
     void updateKeymapEditorShortcutStates();
     bool isKeymapEditorActive() const;
     void bindDeviceRecordingState();
@@ -186,6 +189,7 @@ private:
     QString m_scriptFilePath;
     QString m_scriptDisplayName;
     QString m_lastAppliedScriptJson;
+    QString m_defaultKeymapDirectory;
     QPointer<qsc::IDevice> m_boundDevice;
     bool m_recordingActive = false;
     QString m_recordingFilePath;

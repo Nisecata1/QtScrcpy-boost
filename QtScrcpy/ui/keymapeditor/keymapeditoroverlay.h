@@ -18,6 +18,7 @@ public:
 
 signals:
     void nodeSelected(int nodeId);
+    void multiStepSelected(int nodeId, int stepIndex);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -29,6 +30,7 @@ private:
     struct ActiveHandle {
         int nodeId = -1;
         KeymapEditorDocument::HandleRole role = KeymapEditorDocument::HandlePrimaryPos;
+        int stepIndex = -1;
         bool valid = false;
     };
 

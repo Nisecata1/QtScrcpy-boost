@@ -29,6 +29,8 @@ extern "C"
 #include "controlmsg.h"
 #include "devicemsg.h"
 #include "keymap.h"
+#include "keymapdiscovery.h"
+#include "keymapeditordocument.h"
 #include "recorder.h"
 #include "server.h"
 #include "videobuffer.h"
@@ -740,6 +742,276 @@ private slots:
             QVERIFY(timer.elapsed() < 2000);
             peer->deleteLater();
         }
+    }
+
+    void keyMapDirectoryDiscoveryAndFiltering()
+    {
+        QTemporaryDir tempRoot;
+        QVERIFY(tempRoot.isValid());
+
+        const QDir rootDir(tempRoot.path());
+        const QString repoRootPath = rootDir.filePath(QStringLiteral("repo"));
+        const QString repoDevKeymapPath = QDir(repoRootPath).filePath(QStringLiteral("keymap"));
+        const QString appDirPath = QDir(repoRootPath).filePath(QStringLiteral("output/x64/Release"));
+        const QString appLocalKeymapPath = QDir(appDirPath).filePath(QStringLiteral("keymap"));
+        const QString envKeymapPath = rootDir.filePath(QStringLiteral("env_keymap"));
+        const QString customKeymapPath = rootDir.filePath(QStringLiteral("custom_keymap"));
+        const QString missingCustomPath = rootDir.filePath(QStringLiteral("does_not_exist"));
+
+        QVERIFY(QDir().mkpath(repoDevKeymapPath));
+        QVERIFY(QDir().mkpath(appDirPath));
+        QVERIFY(QDir().mkpath(appLocalKeymapPath));
+        QVERIFY(QDir().mkpath(envKeymapPath));
+        QVERIFY(QDir().mkpath(customKeymapPath));
+
+        // Priority 1: valid custom directory overrides env, appDir/keymap, and dev fallback
+        const KeyMapDiscovery::KeyMapDirectoryResolution customRes =
+            KeyMapDiscovery::resolveDirectory(customKeymapPath, appDirPath, envKeymapPath, appDirPath);
+        QVERIFY(customRes.usingCustomPath);
+        QVERIFY(!customRes.customPathMissing);
+        QCOMPARE(customRes.effectivePath, QDir::cleanPath(customKeymapPath));
+
+        // Missing custom path sets customPathMissing and falls back cleanly (env > appDir/keymap > dev fallback)
+        const KeyMapDiscovery::KeyMapDirectoryResolution missingToEnv =
+            KeyMapDiscovery::resolveDirectory(missingCustomPath, appDirPath, envKeymapPath, appDirPath);
+        QVERIFY(!missingToEnv.usingCustomPath);
+        QVERIFY(missingToEnv.customPathMissing);
+        QCOMPARE(missingToEnv.effectivePath, QDir::cleanPath(envKeymapPath));
+
+        // Priority 2: env overrides appDir/keymap when custom is empty
+        const KeyMapDiscovery::KeyMapDirectoryResolution envRes =
+            KeyMapDiscovery::resolveDirectory(QString(), appDirPath, envKeymapPath, appDirPath);
+        QVERIFY(!envRes.usingCustomPath);
+        QVERIFY(!envRes.customPathMissing);
+        QCOMPARE(envRes.effectivePath, QDir::cleanPath(envKeymapPath));
+
+        // Priority 3: appDir/keymap when custom and env are empty
+        const KeyMapDiscovery::KeyMapDirectoryResolution appLocalRes =
+            KeyMapDiscovery::resolveDirectory(QString(), appDirPath, QString(), appDirPath);
+        QCOMPARE(appLocalRes.effectivePath, QDir::cleanPath(appLocalKeymapPath));
+
+        // Priority 4: dev fallback (<appDir>/../../../keymap) when appDir/keymap is absent
+        QVERIFY(QDir(appLocalKeymapPath).rmdir(QStringLiteral(".")));
+        const KeyMapDiscovery::KeyMapDirectoryResolution devRes =
+            KeyMapDiscovery::resolveDirectory(QString(), appDirPath, QString(), appDirPath);
+        QCOMPARE(devRes.effectivePath, QDir::cleanPath(repoDevKeymapPath));
+
+        // Priority 5: fallback target <appDir>/keymap when no directory exists
+        QVERIFY(QDir(repoDevKeymapPath).rmdir(QStringLiteral(".")));
+        const KeyMapDiscovery::KeyMapDirectoryResolution fallbackRes =
+            KeyMapDiscovery::resolveDirectory(QString(), appDirPath, QString(), appDirPath);
+        QCOMPARE(fallbackRes.effectivePath, QDir::cleanPath(appLocalKeymapPath));
+
+        // Populate customKeymapPath with root + nested .json / .JSON and non-json files
+        const QString nestedFpsPath = QDir(customKeymapPath).filePath(QStringLiteral("FPS"));
+        const QString nestedDeepPath = QDir(nestedFpsPath).filePath(QStringLiteral("Ranked"));
+        QVERIFY(QDir().mkpath(nestedDeepPath));
+
+        const QStringList createdFiles = {
+            QDir(customKeymapPath).filePath(QStringLiteral("root_b.json")),
+            QDir(customKeymapPath).filePath(QStringLiteral("root_a.JSON")),
+            QDir(customKeymapPath).filePath(QStringLiteral("notes.txt")),
+            QDir(customKeymapPath).filePath(QStringLiteral("config.ini")),
+            QDir(customKeymapPath).filePath(QStringLiteral("README")),
+            QDir(nestedFpsPath).filePath(QStringLiteral("delta.json")),
+            QDir(nestedDeepPath).filePath(QString::fromUtf8("\xE4\xB8\x89\xE8\xA7\x92\xE6\xB4\xB2.json")),
+            QDir(nestedDeepPath).filePath(QStringLiteral("ignore.json.bak"))
+        };
+        for (int i = 0; i < createdFiles.size(); ++i) {
+            QFile f(createdFiles.at(i));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("{}");
+            f.close();
+        }
+
+        // Recursive scan: strictly .json/.JSON, relative '/' paths, deterministic case-insensitive sort
+        const QVector<KeyMapDiscovery::KeyMapScriptEntry> recursiveEntries =
+            KeyMapDiscovery::scanScripts(customKeymapPath, true);
+        QCOMPARE(recursiveEntries.size(), 4);
+        QCOMPARE(recursiveEntries.at(0).displayName, QStringLiteral("FPS/delta.json"));
+        QCOMPARE(recursiveEntries.at(1).displayName,
+                 QString::fromUtf8("FPS/Ranked/\xE4\xB8\x89\xE8\xA7\x92\xE6\xB4\xB2.json"));
+        QCOMPARE(recursiveEntries.at(2).displayName, QStringLiteral("root_a.JSON"));
+        QCOMPARE(recursiveEntries.at(3).displayName, QStringLiteral("root_b.json"));
+        for (int i = 0; i < recursiveEntries.size(); ++i) {
+            QVERIFY(QFileInfo(recursiveEntries.at(i).absolutePath).isFile());
+            QVERIFY(recursiveEntries.at(i).absolutePath.endsWith(recursiveEntries.at(i).displayName));
+        }
+
+        // Non-recursive scan: excludes nested subfolders
+        const QVector<KeyMapDiscovery::KeyMapScriptEntry> flatEntries =
+            KeyMapDiscovery::scanScripts(customKeymapPath, false);
+        QCOMPARE(flatEntries.size(), 2);
+        QCOMPARE(flatEntries.at(0).displayName, QStringLiteral("root_a.JSON"));
+        QCOMPARE(flatEntries.at(1).displayName, QStringLiteral("root_b.json"));
+
+        // Missing directory scan: returns empty safely
+        QVERIFY(KeyMapDiscovery::scanScripts(missingCustomPath, true).isEmpty());
+    }
+
+    void keyMapEditorFullSchemaRoundTrip()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        const QString blankJson = KeymapEditorDocument::createEmptyTemplateJson();
+        QVERIFY(!blankJson.trimmed().isEmpty());
+
+        KeymapEditorDocument doc;
+        QString errorString;
+        const QString initialPath = QDir(tempDir.path()).filePath(QStringLiteral("blank.json"));
+        QVERIFY(doc.loadFromJson(blankJson, initialPath, QStringLiteral("blank.json"), &errorString));
+        QCOMPARE(doc.switchKey(), QStringLiteral("Key_QuoteLeft"));
+
+        // Global switchKey
+        QVERIFY(doc.setSwitchKey(QStringLiteral("Key_Tab")));
+        QCOMPARE(doc.switchKey(), QStringLiteral("Key_Tab"));
+
+        // 1. KMT_MOUSE_MOVE + smallEyes
+        const int mouseMoveId = doc.createNode(KeymapEditorDocument::NodeMouseMove, QPointF(0.6, 0.5));
+        QVERIFY(mouseMoveId >= 0);
+        QVERIFY(doc.setComment(mouseMoveId, QStringLiteral("Look")));
+        QVERIFY(doc.setMouseMoveSpeed(mouseMoveId, 4.25, 2.75));
+        QVERIFY(doc.setSmallEyesEnabled(mouseMoveId, true));
+        QVERIFY(doc.setKeyBinding(mouseMoveId, KeymapEditorDocument::BindingSmallEyes, QStringLiteral("Key_Alt")));
+        QVERIFY(doc.setHandlePosition(mouseMoveId, KeymapEditorDocument::HandleSmallEyesPos, QPointF(0.72, 0.34)));
+
+        // 2. KMT_CLICK
+        const int clickId = doc.createNode(KeymapEditorDocument::NodeClick, QPointF(0.85, 0.75));
+        QVERIFY(clickId >= 0);
+        QVERIFY(doc.setComment(clickId, QStringLiteral("Fire")));
+        QVERIFY(doc.setKeyBinding(clickId, KeymapEditorDocument::BindingPrimary, QStringLiteral("LeftButton")));
+        QVERIFY(doc.setAlwaysActive(clickId, true));
+        QVERIFY(doc.setSwitchMap(clickId, true));
+        QVERIFY(doc.setAndroidKey(clickId, AKEYCODE_ENTER));
+
+        // 3. KMT_CLICK_TWICE
+        const int twiceId = doc.createNode(KeymapEditorDocument::NodeClickTwice, QPointF(0.30, 0.40));
+        QVERIFY(twiceId >= 0);
+        QVERIFY(doc.setKeyBinding(twiceId, KeymapEditorDocument::BindingPrimary, QStringLiteral("Key_Q")));
+        QVERIFY(doc.setAlwaysActive(twiceId, true));
+        QVERIFY(doc.setAndroidKey(twiceId, AKEYCODE_CAMERA));
+
+        // 4. KMT_CLICK_MULTI
+        const int multiId = doc.createNode(KeymapEditorDocument::NodeClickMulti, QPointF(0.20, 0.20));
+        QVERIFY(multiId >= 0);
+        QVERIFY(doc.setKeyBinding(multiId, KeymapEditorDocument::BindingPrimary, QStringLiteral("Key_G")));
+        QVERIFY(doc.setAlwaysActive(multiId, true));
+        const int addedStep = doc.addClickMultiStep(multiId, 250, QPointF(0.42, 0.62));
+        QCOMPARE(addedStep, 2);
+        QVERIFY(doc.setClickMultiStepDelay(multiId, 1, 150));
+        QVERIFY(doc.setClickMultiStepPos(multiId, 1, QPointF(0.31, 0.51)));
+        QVERIFY(doc.moveClickMultiStep(multiId, 2, 1));
+        QVERIFY(doc.removeClickMultiStep(multiId, 2));
+        QCOMPARE(doc.nodeInfo(multiId).clickSteps.size(), 2);
+        // Min 1-step guard: remove down to 1 succeeds, removing last fails
+        QVERIFY(doc.removeClickMultiStep(multiId, 1));
+        QVERIFY(!doc.removeClickMultiStep(multiId, 0));
+        QVERIFY(doc.addClickMultiStep(multiId, 320, QPointF(0.64, 0.74)) == 1);
+        QCOMPARE(doc.handleInfos(multiId).size() >= 2, true);
+
+        // 5. KMT_STEER_WHEEL
+        const int steerId = doc.createNode(KeymapEditorDocument::NodeSteerWheel, QPointF(0.15, 0.72));
+        QVERIFY(steerId >= 0);
+        QVERIFY(doc.setAlwaysActive(steerId, true));
+        QVERIFY(doc.setSteerWheelOffsets(steerId, 0.12, 0.14, 0.16, 0.18));
+
+        // 6. KMT_DRAG
+        const int dragId = doc.createNode(KeymapEditorDocument::NodeDrag, QPointF(0.45, 0.55));
+        QVERIFY(dragId >= 0);
+        QVERIFY(doc.setKeyBinding(dragId, KeymapEditorDocument::BindingPrimary, QStringLiteral("Key_T")));
+        QVERIFY(doc.setHandlePosition(dragId, KeymapEditorDocument::HandleSecondaryPos, QPointF(0.75, 0.55)));
+        QVERIFY(doc.setDragParams(dragId, 125, 0.45));
+        QVERIFY(doc.setAlwaysActive(dragId, true));
+
+        // 7. KMT_ANDROID_KEY
+        const int androidId = doc.createNode(KeymapEditorDocument::NodeAndroidKey, QPointF(0.5, 0.5));
+        QVERIFY(androidId >= 0);
+        QVERIFY(doc.setKeyBinding(androidId, KeymapEditorDocument::BindingPrimary, QStringLiteral("Key_Backspace")));
+        QVERIFY(doc.setAndroidKey(androidId, AKEYCODE_BACK));
+        QVERIFY(doc.setAlwaysActive(androidId, true));
+
+        // Load serialized JSON directly into KeyMap runtime parser
+        const QString serializedJson = doc.toJsonString();
+        KeyMap runtimeMap;
+        runtimeMap.loadKeyMap(serializedJson);
+
+        QVERIFY(runtimeMap.isSwitchOnKeyboard());
+        QCOMPARE(runtimeMap.getSwitchKey(), static_cast<int>(Qt::Key_Tab));
+        QVERIFY(runtimeMap.isValidMouseMoveMap());
+        const KeyMap::KeyMapNode &mm = runtimeMap.getMouseMoveMap();
+        QVERIFY(qAbs(mm.data.mouseMove.speedRatio.x() - 4.25) < 1e-4);
+        QVERIFY(qAbs(mm.data.mouseMove.speedRatio.y() - 2.75) < 1e-4);
+        QCOMPARE(mm.data.mouseMove.smallEyes.type, KeyMap::AT_KEY);
+        QCOMPARE(mm.data.mouseMove.smallEyes.key, static_cast<int>(Qt::Key_Alt));
+        QVERIFY(qAbs(mm.data.mouseMove.smallEyes.pos.x() - 0.72) < 1e-4);
+
+        const KeyMap::KeyMapNode &clickNode = runtimeMap.getKeyMapNodeMouse(Qt::LeftButton);
+        QCOMPARE(clickNode.type, KeyMap::KMT_CLICK);
+        QVERIFY(clickNode.alwaysActive);
+        QVERIFY(clickNode.data.click.switchMap);
+        QCOMPARE(clickNode.data.click.keyNode.androidKey, AKEYCODE_ENTER);
+
+        const KeyMap::KeyMapNode &twiceNode = runtimeMap.getKeyMapNodeKey(Qt::Key_Q);
+        QCOMPARE(twiceNode.type, KeyMap::KMT_CLICK_TWICE);
+        QVERIFY(twiceNode.alwaysActive);
+        QCOMPARE(twiceNode.data.clickTwice.keyNode.androidKey, AKEYCODE_CAMERA);
+
+        const KeyMap::KeyMapNode &multiNode = runtimeMap.getKeyMapNodeKey(Qt::Key_G);
+        QCOMPARE(multiNode.type, KeyMap::KMT_CLICK_MULTI);
+        QVERIFY(multiNode.alwaysActive);
+        QCOMPARE(multiNode.data.clickMulti.keyNode.delayClickNodesCount, 2);
+        QCOMPARE(multiNode.data.clickMulti.keyNode.delayClickNodes[0].delay, 0);
+        QCOMPARE(multiNode.data.clickMulti.keyNode.delayClickNodes[1].delay, 320);
+        QVERIFY(qAbs(multiNode.data.clickMulti.keyNode.delayClickNodes[1].pos.x() - 0.64) < 1e-4);
+
+        const KeyMap::KeyMapNode &steerNode = runtimeMap.getKeyMapNodeKey(Qt::Key_A);
+        QCOMPARE(steerNode.type, KeyMap::KMT_STEER_WHEEL);
+        QVERIFY(steerNode.alwaysActive);
+        QVERIFY(qAbs(steerNode.data.steerWheel.left.extendOffset - 0.12) < 1e-4);
+        QVERIFY(qAbs(steerNode.data.steerWheel.right.extendOffset - 0.14) < 1e-4);
+        QVERIFY(qAbs(steerNode.data.steerWheel.up.extendOffset - 0.16) < 1e-4);
+        QVERIFY(qAbs(steerNode.data.steerWheel.down.extendOffset - 0.18) < 1e-4);
+
+        const KeyMap::KeyMapNode &dragNode = runtimeMap.getKeyMapNodeKey(Qt::Key_T);
+        QCOMPARE(dragNode.type, KeyMap::KMT_DRAG);
+        QVERIFY(dragNode.alwaysActive);
+        QCOMPARE(dragNode.data.drag.startDelay, static_cast<quint32>(125));
+        QVERIFY(qAbs(dragNode.data.drag.dragSpeed - 0.45f) < 1e-4f);
+
+        const KeyMap::KeyMapNode &androidNode = runtimeMap.getKeyMapNodeKey(Qt::Key_Backspace);
+        QCOMPARE(androidNode.type, KeyMap::KMT_ANDROID_KEY);
+        QVERIFY(androidNode.alwaysActive);
+        QCOMPARE(androidNode.data.androidKey.keyNode.androidKey, AKEYCODE_BACK);
+
+        // SaveAs writes to disk cleanly and reloads identically
+        const QString savedAsPath = QDir(tempDir.path()).filePath(QStringLiteral("saved_as.json"));
+        QVERIFY(doc.saveAs(savedAsPath, QStringLiteral("saved_as.json"), &errorString));
+        QVERIFY(!doc.isDirty());
+        QCOMPARE(doc.filePath(), savedAsPath);
+
+        QFile savedFile(savedAsPath);
+        QVERIFY(savedFile.open(QIODevice::ReadOnly));
+        const QString reloadedJson = QString::fromUtf8(savedFile.readAll());
+        savedFile.close();
+
+        KeymapEditorDocument reloadedDoc;
+        QVERIFY(reloadedDoc.loadFromJson(reloadedJson, savedAsPath, QStringLiteral("saved_as.json"), &errorString));
+        QCOMPARE(reloadedDoc.switchKey(), QStringLiteral("Key_Tab"));
+        QCOMPARE(reloadedDoc.nodeInfos().size(), 7);
+        for (int i = 0; i < reloadedDoc.nodeInfos().size(); ++i) {
+            QVERIFY(!reloadedDoc.nodeInfos().at(i).readOnly);
+        }
+
+        // Legacy mouseMoveMap.speedRatio fallback
+        const QString legacyJson = QStringLiteral(
+            "{\"switchKey\":\"Key_QuoteLeft\",\"mouseMoveMap\":{\"type\":\"KMT_MOUSE_MOVE\",\"speedRatio\":4.5,\"startPos\":{\"x\":0.5,\"y\":0.5}},\"keyMapNodes\":[]}");
+        KeymapEditorDocument legacyDoc;
+        QVERIFY(legacyDoc.loadFromJson(legacyJson, initialPath, QStringLiteral("legacy.json"), &errorString));
+        QCOMPARE(legacyDoc.nodeInfos().size(), 1);
+        const KeymapEditorDocument::NodeInfo legacyMouseInfo = legacyDoc.nodeInfos().first();
+        QVERIFY(qAbs(legacyMouseInfo.speedRatioX - 4.5) < 1e-4);
+        QVERIFY(qAbs(legacyMouseInfo.speedRatioY - 2.0) < 1e-4);
     }
 };
 
