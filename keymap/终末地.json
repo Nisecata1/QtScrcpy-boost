@@ -4,8 +4,8 @@
         {
             "alwaysActive": true,
             "centerPos": {
-                "x": 0.204102,
-                "y": 0.700326
+                "x": 0.490148,
+                "y": 0.745575
             },
             "comment": "移动方向键",
             "downKey": "Key_S",
@@ -36,8 +36,8 @@
             "comment": "跳跃",
             "key": "Key_Space",
             "pos": {
-                "x": 0.874023,
-                "y": 0.666667
+                "x": 0.724138,
+                "y": 0.79646
             },
             "resetMove": false,
             "switchMap": false,
@@ -194,8 +194,8 @@
         {
             "key": "Key_F4",
             "pos": {
-                "x": 0.8552,
-                "y": 0.0585
+                "x": 0.728395,
+                "y": 0.047179
             },
             "resetMove": false,
             "switchMap": false,
@@ -239,8 +239,8 @@
         {
             "key": "LeftButton",
             "pos": {
-                "x": 0.808105,
-                "y": 0.770901
+                "x": 0.73399,
+                "y": 0.644912
             },
             "resetMove": false,
             "switchMap": false,
@@ -269,8 +269,8 @@
         {
             "key": "Key_B",
             "pos": {
-                "x": 0.841309,
-                "y": 0.054289
+                "x": 0.76749,
+                "y": 0.075856
             },
             "resetMove": false,
             "switchMap": false,
@@ -337,8 +337,8 @@
         "speedRatioX": 3,
         "speedRatioY": 2,
         "startPos": {
-            "x": 0.651367,
-            "y": 0.340934
+            "x": 0.644033,
+            "y": 0.354302
         },
         "switchMap": false,
         "timedResetView": false,
