@@ -483,6 +483,71 @@ bool KeymapEditorDocument::setSwitchMap(int nodeId, bool enabled)
     return true;
 }
 
+bool KeymapEditorDocument::setReanchorSteerWheel(int nodeId, bool enabled)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClick) {
+        return false;
+    }
+    if (enabled) {
+        entry->object.insert(QStringLiteral("reanchorSteerWheel"), true);
+        const bool hasTriggerUp = entry->object.contains(QStringLiteral("reanchorReleaseOnTriggerUp"))
+            && entry->object.value(QStringLiteral("reanchorReleaseOnTriggerUp")).isBool();
+        const bool hasSteerUp = entry->object.contains(QStringLiteral("reanchorReleaseOnSteerUp"))
+            && entry->object.value(QStringLiteral("reanchorReleaseOnSteerUp")).isBool();
+        if (!hasTriggerUp && !hasSteerUp) {
+            entry->object.insert(QStringLiteral("reanchorReleaseOnTriggerUp"), true);
+            entry->object.insert(QStringLiteral("reanchorReleaseOnSteerUp"), false);
+        }
+    } else {
+        entry->object.remove(QStringLiteral("reanchorSteerWheel"));
+        entry->object.remove(QStringLiteral("reanchorReleaseOnTriggerUp"));
+        entry->object.remove(QStringLiteral("reanchorReleaseOnSteerUp"));
+        entry->object.remove(QStringLiteral("reanchorDelayMs"));
+    }
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setReanchorReleaseConditions(int nodeId, bool releaseOnTriggerUp, bool releaseOnSteerUp)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClick) {
+        return false;
+    }
+    entry->object.insert(QStringLiteral("reanchorReleaseOnTriggerUp"), releaseOnTriggerUp);
+    entry->object.insert(QStringLiteral("reanchorReleaseOnSteerUp"), releaseOnSteerUp);
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setReanchorDelayMs(int nodeId, int delayMs)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeClick) {
+        return false;
+    }
+    const int clamped = qBound(0, delayMs, 5000);
+    entry->object.insert(QStringLiteral("reanchorDelayMs"), clamped);
+    emitNodeChanged(entry);
+    return true;
+}
+
+bool KeymapEditorDocument::setSteerWheelDirectMode(int nodeId, bool enabled)
+{
+    NodeEntry *entry = findEntry(nodeId);
+    if (!entry || entry->readOnly || entry->type != NodeSteerWheel) {
+        return false;
+    }
+    if (enabled) {
+        entry->object.insert(QStringLiteral("directMode"), true);
+    } else {
+        entry->object.remove(QStringLiteral("directMode"));
+    }
+    emitNodeChanged(entry);
+    return true;
+}
+
 bool KeymapEditorDocument::setAndroidKey(int nodeId, int androidKey)
 {
     NodeEntry *entry = findEntry(nodeId);
@@ -1021,10 +1086,31 @@ KeymapEditorDocument::NodeInfo KeymapEditorDocument::buildNodeInfo(const NodeEnt
         info.supportsAlwaysActive = true;
         info.supportsPrimaryKey = true;
         info.supportsSwitchMap = entry.type == NodeClick;
+        info.supportsReanchorSteerWheel = entry.type == NodeClick;
         info.supportsAndroidKey = true;
         info.primaryKey = primaryJsonKeyForNode(entry.object);
         info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
         info.switchMap = entry.object.value(QStringLiteral("switchMap")).toBool(false);
+        info.reanchorSteerWheel = (entry.type == NodeClick)
+            && entry.object.value(QStringLiteral("reanchorSteerWheel")).toBool(false);
+        if (entry.type == NodeClick) {
+            const bool hasTriggerUp = entry.object.contains(QStringLiteral("reanchorReleaseOnTriggerUp"))
+                && entry.object.value(QStringLiteral("reanchorReleaseOnTriggerUp")).isBool();
+            const bool hasSteerUp = entry.object.contains(QStringLiteral("reanchorReleaseOnSteerUp"))
+                && entry.object.value(QStringLiteral("reanchorReleaseOnSteerUp")).isBool();
+            if (hasTriggerUp || hasSteerUp) {
+                info.reanchorReleaseOnTriggerUp = hasTriggerUp
+                    ? entry.object.value(QStringLiteral("reanchorReleaseOnTriggerUp")).toBool()
+                    : false;
+                info.reanchorReleaseOnSteerUp = hasSteerUp
+                    ? entry.object.value(QStringLiteral("reanchorReleaseOnSteerUp")).toBool()
+                    : false;
+            } else {
+                info.reanchorReleaseOnTriggerUp = true;
+                info.reanchorReleaseOnSteerUp = false;
+            }
+            info.reanchorDelayMs = qBound(0, entry.object.value(QStringLiteral("reanchorDelayMs")).toInt(0), 5000);
+        }
         info.androidKey = qBound(0, entry.object.value(QStringLiteral("androidKey")).toInt(AKEYCODE_UNKNOWN), 500);
         if (entry.object.contains(QStringLiteral("pos")) && entry.object.value(QStringLiteral("pos")).isObject()) {
             info.hasPrimaryPos = true;
@@ -1057,7 +1143,9 @@ KeymapEditorDocument::NodeInfo KeymapEditorDocument::buildNodeInfo(const NodeEnt
         info.supportsAlwaysActive = true;
         info.supportsDirectionalKeys = true;
         info.supportsSteerOffsets = true;
+        info.supportsSteerDirectMode = true;
         info.alwaysActive = entry.object.value(QStringLiteral("alwaysActive")).toBool(false);
+        info.steerDirectMode = entry.object.value(QStringLiteral("directMode")).toBool(false);
         info.leftKey = entry.object.value(QStringLiteral("leftKey")).toString();
         info.rightKey = entry.object.value(QStringLiteral("rightKey")).toString();
         info.upKey = entry.object.value(QStringLiteral("upKey")).toString();

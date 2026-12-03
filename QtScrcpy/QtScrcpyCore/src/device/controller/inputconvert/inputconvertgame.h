@@ -47,6 +47,11 @@ protected:
 
     // steer wheel
     void processSteerWheel(const KeyMap::KeyMapNode &node, const QKeyEvent *from);
+    void reanchorSteerWheelToCurrentPos(int triggerKey, bool triggerIsMouse, bool releaseOnTriggerUp, bool releaseOnSteerUp, int delayMs);
+    void activatePendingSteerWheelReanchor();
+    void handleReanchorTriggerReleased(int triggerKey, bool triggerIsMouse);
+    void clearSteerWheelReanchorState();
+    bool shouldReleaseReanchoredSteerWheel() const;
 
     // click
     void processKeyClick(const QPointF &clickPos, bool clickTwice, bool switchMap, const QKeyEvent *from);
@@ -82,7 +87,8 @@ protected:
                        quint32 lowestTimer, quint32 highestTimer,
                        QQueue<QPointF>& queuePos, QQueue<quint32>& queueTimer);
     void getSteerWheelRecoveryQueue(const QPointF &start, const QPointF &target,
-                                    QQueue<QPointF> &queuePos, QQueue<quint32> &queueTimer);
+                                    QQueue<QPointF> &queuePos, QQueue<quint32> &queueTimer,
+                                    bool directMode = false);
     void reloadSteerWheelRecoveryConfigIfNeeded();
     void reloadRelativeLookConfigIfNeeded();
     QPoint calcTouchPacketPos(QPointF pos, bool useLogicalCoords);
@@ -99,6 +105,7 @@ protected:
 
 private slots:
     void onSteerWheelTimer();
+    void onSteerWheelReanchorTimer();
     void onDragTimer();
     void onSmallEyesStopTimer();
     void onSmallEyesStartTimer();
@@ -134,6 +141,7 @@ private:
     bool m_processMouseMove = true;
     QTimer *m_smallEyesStopTimer = nullptr;
     QTimer *m_smallEyesStartTimer = nullptr;
+    QTimer *m_steerWheelReanchorTimer = nullptr;
 
     // steer wheel
     struct
@@ -144,6 +152,14 @@ private:
         bool pressedDown = false;
         bool pressedLeft = false;
         bool pressedRight = false;
+        bool reanchorPending = false;
+        bool reanchored = false;
+        QPointF activeCenterPos;
+        bool reanchorTriggerHeld = false;
+        bool reanchorTriggerIsMouse = false;
+        int reanchorTriggerKey = Qt::Key_unknown;
+        bool reanchorReleaseOnTriggerUp = true;
+        bool reanchorReleaseOnSteerUp = false;
 
         // for delay
         struct {

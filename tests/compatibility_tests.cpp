@@ -883,6 +883,9 @@ private slots:
         QVERIFY(doc.setKeyBinding(clickId, KeymapEditorDocument::BindingPrimary, QStringLiteral("LeftButton")));
         QVERIFY(doc.setAlwaysActive(clickId, true));
         QVERIFY(doc.setSwitchMap(clickId, true));
+        QVERIFY(doc.setReanchorSteerWheel(clickId, true));
+        QVERIFY(doc.setReanchorReleaseConditions(clickId, true, true));
+        QVERIFY(doc.setReanchorDelayMs(clickId, 200));
         QVERIFY(doc.setAndroidKey(clickId, AKEYCODE_ENTER));
 
         // 3. KMT_CLICK_TWICE
@@ -914,6 +917,7 @@ private slots:
         const int steerId = doc.createNode(KeymapEditorDocument::NodeSteerWheel, QPointF(0.15, 0.72));
         QVERIFY(steerId >= 0);
         QVERIFY(doc.setAlwaysActive(steerId, true));
+        QVERIFY(doc.setSteerWheelDirectMode(steerId, true));
         QVERIFY(doc.setSteerWheelOffsets(steerId, 0.12, 0.14, 0.16, 0.18));
 
         // 6. KMT_DRAG
@@ -950,6 +954,10 @@ private slots:
         QCOMPARE(clickNode.type, KeyMap::KMT_CLICK);
         QVERIFY(clickNode.alwaysActive);
         QVERIFY(clickNode.data.click.switchMap);
+        QVERIFY(clickNode.data.click.reanchorSteerWheel);
+        QVERIFY(clickNode.data.click.reanchorReleaseOnTriggerUp);
+        QVERIFY(clickNode.data.click.reanchorReleaseOnSteerUp);
+        QCOMPARE(clickNode.data.click.reanchorDelayMs, 200);
         QCOMPARE(clickNode.data.click.keyNode.androidKey, AKEYCODE_ENTER);
 
         const KeyMap::KeyMapNode &twiceNode = runtimeMap.getKeyMapNodeKey(Qt::Key_Q);
@@ -968,6 +976,7 @@ private slots:
         const KeyMap::KeyMapNode &steerNode = runtimeMap.getKeyMapNodeKey(Qt::Key_A);
         QCOMPARE(steerNode.type, KeyMap::KMT_STEER_WHEEL);
         QVERIFY(steerNode.alwaysActive);
+        QVERIFY(steerNode.data.steerWheel.directMode);
         QVERIFY(qAbs(steerNode.data.steerWheel.left.extendOffset - 0.12) < 1e-4);
         QVERIFY(qAbs(steerNode.data.steerWheel.right.extendOffset - 0.14) < 1e-4);
         QVERIFY(qAbs(steerNode.data.steerWheel.up.extendOffset - 0.16) < 1e-4);
@@ -1002,6 +1011,23 @@ private slots:
         for (int i = 0; i < reloadedDoc.nodeInfos().size(); ++i) {
             QVERIFY(!reloadedDoc.nodeInfos().at(i).readOnly);
         }
+        QVERIFY(reloadedDoc.nodeInfo(reloadedDoc.nodeInfos().at(1).id).reanchorSteerWheel);
+        QVERIFY(reloadedDoc.nodeInfo(reloadedDoc.nodeInfos().at(1).id).reanchorReleaseOnTriggerUp);
+        QVERIFY(reloadedDoc.nodeInfo(reloadedDoc.nodeInfos().at(1).id).reanchorReleaseOnSteerUp);
+        QCOMPARE(reloadedDoc.nodeInfo(reloadedDoc.nodeInfos().at(1).id).reanchorDelayMs, 200);
+        QVERIFY(reloadedDoc.nodeInfo(reloadedDoc.nodeInfos().at(4).id).steerDirectMode);
+
+        // Clearing both optional flags removes them from serialized JSON
+        QVERIFY(doc.setReanchorSteerWheel(clickId, false));
+        QVERIFY(doc.setSteerWheelDirectMode(steerId, false));
+        QVERIFY(!doc.nodeInfo(clickId).reanchorSteerWheel);
+        QVERIFY(!doc.nodeInfo(steerId).steerDirectMode);
+        const QString clearedJson = doc.toJsonString();
+        QVERIFY(!clearedJson.contains(QStringLiteral("\"reanchorSteerWheel\"")));
+        QVERIFY(!clearedJson.contains(QStringLiteral("\"reanchorReleaseOnTriggerUp\"")));
+        QVERIFY(!clearedJson.contains(QStringLiteral("\"reanchorReleaseOnSteerUp\"")));
+        QVERIFY(!clearedJson.contains(QStringLiteral("\"reanchorDelayMs\"")));
+        QVERIFY(!clearedJson.contains(QStringLiteral("\"directMode\"")));
 
         // Legacy mouseMoveMap.speedRatio fallback
         const QString legacyJson = QStringLiteral(
@@ -1012,6 +1038,380 @@ private slots:
         const KeymapEditorDocument::NodeInfo legacyMouseInfo = legacyDoc.nodeInfos().first();
         QVERIFY(qAbs(legacyMouseInfo.speedRatioX - 4.5) < 1e-4);
         QVERIFY(qAbs(legacyMouseInfo.speedRatioY - 2.0) < 1e-4);
+    }
+
+    void steerWheelDynamicReanchorAndDirectMode()
+    {
+        QTemporaryDir configDir;
+        QVERIFY(configDir.isValid());
+        const QByteArray prevConfigPath = qgetenv("QTSCRCPY_CONFIG_PATH");
+        qputenv("QTSCRCPY_CONFIG_PATH", configDir.path().toLocal8Bit());
+
+        // Write slow/noisy global SteerWheelRecovery settings to confirm directMode overrides them.
+        {
+            QSettings settings(configDir.filePath(QStringLiteral("userdata.ini")), QSettings::IniFormat);
+            settings.beginGroup(QStringLiteral("common"));
+            settings.setValue(QStringLiteral("SteerWheelRecoverySpeed"), 0.1);
+            settings.setValue(QStringLiteral("SteerWheelRecoveryNoise"), 0.01);
+            settings.setValue(QStringLiteral("SteerWheelRecoveryFinalNoise"), 0.005);
+            settings.endGroup();
+            settings.sync();
+        }
+
+        struct TouchPacket {
+            quint8 action = 0;
+            quint64 pointerId = 0;
+            qint32 x = 0;
+            qint32 y = 0;
+        };
+        QList<TouchPacket> touchPackets;
+
+        const QString script = QStringLiteral(R"({
+            "switchKey": "Key_F1",
+            "keyMapNodes": [
+                {
+                    "type": "KMT_STEER_WHEEL",
+                    "centerPos": {"x": 0.5, "y": 0.7},
+                    "leftOffset": 0.1,
+                    "rightOffset": 0.1,
+                    "upOffset": 0.05,
+                    "downOffset": 0.05,
+                    "leftKey": "Key_A",
+                    "rightKey": "Key_D",
+                    "upKey": "Key_W",
+                    "downKey": "Key_S",
+                    "directMode": true
+                },
+                {
+                    "type": "KMT_CLICK",
+                    "key": "Key_Space",
+                    "pos": {"x": 0.7, "y": 0.8},
+                    "switchMap": false,
+                    "reanchorSteerWheel": true,
+                    "reanchorReleaseOnTriggerUp": false,
+                    "reanchorReleaseOnSteerUp": true
+                },
+                {
+                    "type": "KMT_CLICK",
+                    "key": "RightButton",
+                    "pos": {"x": 0.75, "y": 0.82},
+                    "switchMap": false,
+                    "reanchorSteerWheel": true,
+                    "reanchorReleaseOnTriggerUp": true,
+                    "reanchorReleaseOnSteerUp": false
+                },
+                {
+                    "type": "KMT_CLICK",
+                    "key": "Key_F",
+                    "pos": {"x": 0.78, "y": 0.84},
+                    "switchMap": false,
+                    "reanchorSteerWheel": true,
+                    "reanchorReleaseOnTriggerUp": true,
+                    "reanchorReleaseOnSteerUp": true
+                },
+                {
+                    "type": "KMT_CLICK",
+                    "key": "Key_G",
+                    "pos": {"x": 0.80, "y": 0.85},
+                    "switchMap": false,
+                    "reanchorSteerWheel": true,
+                    "reanchorReleaseOnTriggerUp": true,
+                    "reanchorReleaseOnSteerUp": false,
+                    "reanchorDelayMs": 120
+                },
+                {
+                    "type": "KMT_CLICK",
+                    "key": "Key_T",
+                    "pos": {"x": 0.9, "y": 0.1},
+                    "switchMap": false
+                }
+            ]
+        })");
+
+        Controller controller([&touchPackets](const QByteArray &packet) -> qint64 {
+            if (packet.size() >= 22 && static_cast<quint8>(packet.at(0)) == ControlMsg::CMT_INJECT_TOUCH) {
+                TouchPacket tp;
+                tp.action = static_cast<quint8>(packet.at(1));
+                tp.pointerId = qFromBigEndian<quint64>(reinterpret_cast<const uchar *>(packet.constData() + 2));
+                tp.x = static_cast<qint32>(qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(packet.constData() + 10)));
+                tp.y = static_cast<qint32>(qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(packet.constData() + 14)));
+                touchPackets.append(tp);
+            }
+            return packet.size();
+        }, kTestSerial, script);
+
+        const QSize frameSize(1000, 2000);
+        const QSize showSize(500, 1000);
+        auto sendKey = [&](QEvent::Type type, Qt::Key key) {
+            QKeyEvent ev(type, key, Qt::NoModifier);
+            controller.keyEvent(&ev, frameSize, showSize);
+            QCoreApplication::sendPostedEvents(&controller);
+        };
+        auto sendRightMouse = [&](QEvent::Type type) {
+            QMouseEvent ev(type, QPointF(200, 400), QPointF(200, 400),
+                           Qt::RightButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::RightButton, Qt::NoModifier);
+            controller.mouseEvent(&ev, frameSize, showSize);
+            QCoreApplication::sendPostedEvents(&controller);
+        };
+        auto countSteerMoves = [&]() {
+            int count = 0;
+            for (const TouchPacket &tp : touchPackets) {
+                if (tp.pointerId == 0 && tp.action == AMOTION_EVENT_ACTION_MOVE) {
+                    ++count;
+                }
+            }
+            return count;
+        };
+        auto lastSteerPacket = [&]() -> TouchPacket {
+            for (int i = touchPackets.size() - 1; i >= 0; --i) {
+                if (touchPackets.at(i).pointerId == 0) {
+                    return touchPackets.at(i);
+                }
+            }
+            return TouchPacket();
+        };
+
+        // Enter custom keymap mode
+        sendKey(QEvent::KeyPress, Qt::Key_F1);
+        sendKey(QEvent::KeyRelease, Qt::Key_F1);
+
+        // Scenario A: TriggerUp=true, SteerUp=false (RightButton release controls steer release)
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+
+        const int steerMoveCountBeforeRightBtn = countSteerMoves();
+        sendRightMouse(QEvent::MouseButtonPress);
+        QCOMPARE(touchPackets.last().action, quint8(AMOTION_EVENT_ACTION_DOWN));
+        QCOMPARE(touchPackets.last().pointerId, quint64(1));
+        QCOMPARE(countSteerMoves(), steerMoveCountBeforeRightBtn);
+
+        // Releasing A while holding RightButton must NOT emit ACTION_UP on steer wheel
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTest::qWait(30);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+        QCOMPARE(lastSteerPacket().x, qint32(400));
+        QCOMPARE(countSteerMoves(), steerMoveCountBeforeRightBtn);
+
+        // Pressing A again moves left past HA origin 400 => 300
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 300 && lastSteerPacket().y == 1400,
+            1000);
+
+        // Releasing RightButton while holding A immediately emits ACTION_UP on steer wheel at 300, 1400
+        sendRightMouse(QEvent::MouseButtonRelease);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+        QCOMPARE(lastSteerPacket().x, qint32(300));
+        QCOMPARE(lastSteerPacket().y, qint32(1400));
+
+        // Releasing A afterwards emits nothing extra; fresh Key_A returns to original 400, 1400
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+
+        // Scenario B: TriggerUp=false, SteerUp=true (Key_Space; release all WASD releases steer wheel)
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+
+        const int steerMoveCountBeforeSpace = countSteerMoves();
+        sendKey(QEvent::KeyPress, Qt::Key_Space);
+        QCOMPARE(touchPackets.last().action, quint8(AMOTION_EVENT_ACTION_DOWN));
+        QCOMPARE(touchPackets.last().pointerId, quint64(1));
+        QCOMPARE(countSteerMoves(), steerMoveCountBeforeSpace);
+        sendKey(QEvent::KeyRelease, Qt::Key_Space);
+        QTest::qWait(30);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+
+        sendKey(QEvent::KeyPress, Qt::Key_D);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 500 && lastSteerPacket().y == 1400,
+            1000);
+
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        sendKey(QEvent::KeyRelease, Qt::Key_D);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 300 && lastSteerPacket().y == 1400,
+            1000);
+
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+        QCOMPARE(lastSteerPacket().x, qint32(300));
+
+        // Scenario C: TriggerUp=true, SteerUp=true (Key_F; release only when BOTH trigger & WASD are released)
+        // Subcase C1: release WASD first, then release Key_F
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_F);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTest::qWait(30);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+        QCOMPARE(lastSteerPacket().x, qint32(400));
+
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 300 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        QTest::qWait(30);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+
+        sendKey(QEvent::KeyRelease, Qt::Key_F);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+        QCOMPARE(lastSteerPacket().x, qint32(400));
+
+        // Subcase C2: release Key_F first, then release WASD
+        sendKey(QEvent::KeyPress, Qt::Key_D);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 600 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_F);
+        sendKey(QEvent::KeyRelease, Qt::Key_F);
+        QTest::qWait(30);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        sendKey(QEvent::KeyRelease, Qt::Key_D);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 500 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_D);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 700 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyRelease, Qt::Key_D);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+        QCOMPARE(lastSteerPacket().x, qint32(700));
+
+        // Scenario D: Ordinary click Key_T (reanchorSteerWheel: false) must NOT re-anchor
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_T);
+        sendKey(QEvent::KeyRelease, Qt::Key_T);
+        sendKey(QEvent::KeyPress, Qt::Key_D);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 600 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        sendKey(QEvent::KeyRelease, Qt::Key_D);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+
+        // Scenario E: Delayed re-anchor (Key_G, reanchorDelayMs: 120, TriggerUp=true, SteerUp=false)
+        // Subcase E1: Quick tap (< 120 ms) cancels pending re-anchor and leaves WASD uninterrupted
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_G);
+        QTest::qWait(30);
+        sendKey(QEvent::KeyRelease, Qt::Key_G);
+        QTest::qWait(140);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+        QCOMPARE(lastSteerPacket().x, qint32(400));
+
+        sendKey(QEvent::KeyPress, Qt::Key_D);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 600 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        sendKey(QEvent::KeyRelease, Qt::Key_D);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+
+        // Subcase E2: Long hold (>= 120 ms) activates re-anchor and trigger-release condition
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_G);
+        QTest::qWait(160);
+
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QTest::qWait(30);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_MOVE));
+        QCOMPARE(lastSteerPacket().x, qint32(400));
+
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 300 && lastSteerPacket().y == 1400,
+            1000);
+
+        sendKey(QEvent::KeyRelease, Qt::Key_G);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+        QCOMPARE(lastSteerPacket().x, qint32(300));
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+
+        // Subcase E3: Releasing WASD before delay elapses stops pending timer cleanly
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyPress, Qt::Key_G);
+        QTest::qWait(30);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+        QTest::qWait(140);
+        sendKey(QEvent::KeyRelease, Qt::Key_G);
+
+        sendKey(QEvent::KeyPress, Qt::Key_A);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            lastSteerPacket().action == AMOTION_EVENT_ACTION_MOVE
+            && lastSteerPacket().x == 400 && lastSteerPacket().y == 1400,
+            1000);
+        sendKey(QEvent::KeyRelease, Qt::Key_A);
+        QCOMPARE(lastSteerPacket().action, quint8(AMOTION_EVENT_ACTION_UP));
+
+        if (prevConfigPath.isEmpty()) {
+            qunsetenv("QTSCRCPY_CONFIG_PATH");
+        } else {
+            qputenv("QTSCRCPY_CONFIG_PATH", prevConfigPath);
+        }
     }
 };
 

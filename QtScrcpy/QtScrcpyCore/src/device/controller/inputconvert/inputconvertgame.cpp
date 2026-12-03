@@ -85,6 +85,10 @@ InputConvertGame::InputConvertGame(Controller *controller) : InputConvertNormal(
     m_smallEyesStartTimer->setSingleShot(true);
     connect(m_smallEyesStartTimer, &QTimer::timeout, this, &InputConvertGame::onSmallEyesStartTimer);
 
+    m_steerWheelReanchorTimer = new QTimer(this);
+    m_steerWheelReanchorTimer->setSingleShot(true);
+    connect(m_steerWheelReanchorTimer, &QTimer::timeout, this, &InputConvertGame::onSteerWheelReanchorTimer);
+
     reloadRelativeLookConfigIfNeeded();
 }
 
@@ -272,8 +276,17 @@ void InputConvertGame::keyEvent(const QKeyEvent *from, const QSize &frameSize, c
             return;
         // 澶勭悊鏅€氭寜閿?
         case KeyMap::KMT_CLICK:
+            if (QEvent::KeyPress == from->type() && node.data.click.reanchorSteerWheel) {
+                reanchorSteerWheelToCurrentPos(from->key(), false,
+                                               node.data.click.reanchorReleaseOnTriggerUp,
+                                               node.data.click.reanchorReleaseOnSteerUp,
+                                               node.data.click.reanchorDelayMs);
+            }
             processKeyClick(node.data.click.keyNode.pos, false, node.data.click.switchMap, from);
             processAndroidKey(node.data.click.keyNode.androidKey, from);
+            if (QEvent::KeyRelease == from->type() && node.data.click.reanchorSteerWheel) {
+                handleReanchorTriggerReleased(from->key(), false);
+            }
             return;
         case KeyMap::KMT_CLICK_TWICE:
             processKeyClick(node.data.clickTwice.keyNode.pos, true, false, from);
@@ -304,6 +317,7 @@ bool InputConvertGame::isCurrentCustomKeymap()
 
 void InputConvertGame::loadKeyMap(const QString &json)
 {
+    clearSteerWheelReanchorState();
     m_keyMap.loadKeyMap(json);
 }
 
@@ -580,6 +594,126 @@ void InputConvertGame::clearSteerWheelState()
     m_ctrlSteerWheel.pressedDown = false;
     m_ctrlSteerWheel.pressedLeft = false;
     m_ctrlSteerWheel.pressedRight = false;
+    clearSteerWheelReanchorState();
+}
+
+void InputConvertGame::clearSteerWheelReanchorState()
+{
+    if (m_steerWheelReanchorTimer && m_steerWheelReanchorTimer->isActive()) {
+        m_steerWheelReanchorTimer->stop();
+    }
+    m_ctrlSteerWheel.reanchorPending = false;
+    m_ctrlSteerWheel.reanchored = false;
+    m_ctrlSteerWheel.activeCenterPos = QPointF();
+    m_ctrlSteerWheel.reanchorTriggerHeld = false;
+    m_ctrlSteerWheel.reanchorTriggerIsMouse = false;
+    m_ctrlSteerWheel.reanchorTriggerKey = Qt::Key_unknown;
+    m_ctrlSteerWheel.reanchorReleaseOnTriggerUp = true;
+    m_ctrlSteerWheel.reanchorReleaseOnSteerUp = false;
+}
+
+bool InputConvertGame::shouldReleaseReanchoredSteerWheel() const
+{
+    const bool steerHeld = m_ctrlSteerWheel.delayData.pressedNum > 0;
+    const bool triggerHeld = m_ctrlSteerWheel.reanchorTriggerHeld;
+    if (m_ctrlSteerWheel.reanchorReleaseOnTriggerUp && !m_ctrlSteerWheel.reanchorReleaseOnSteerUp) {
+        return !triggerHeld;
+    }
+    if (!m_ctrlSteerWheel.reanchorReleaseOnTriggerUp && m_ctrlSteerWheel.reanchorReleaseOnSteerUp) {
+        return !steerHeld;
+    }
+    return !triggerHeld && !steerHeld;
+}
+
+void InputConvertGame::activatePendingSteerWheelReanchor()
+{
+    const int steerId = getTouchID(m_ctrlSteerWheel.touchKey);
+    if (steerId < 0) {
+        clearSteerWheelReanchorState();
+        return;
+    }
+    if (m_ctrlSteerWheel.delayData.timer && m_ctrlSteerWheel.delayData.timer->isActive()) {
+        m_ctrlSteerWheel.delayData.timer->stop();
+    }
+    m_ctrlSteerWheel.delayData.queuePos.clear();
+    m_ctrlSteerWheel.delayData.queueTimer.clear();
+    m_ctrlSteerWheel.activeCenterPos = clampToUnitRect(m_ctrlSteerWheel.delayData.currentPos);
+    m_ctrlSteerWheel.reanchorPending = false;
+    m_ctrlSteerWheel.reanchored = true;
+}
+
+void InputConvertGame::onSteerWheelReanchorTimer()
+{
+    if (!m_ctrlSteerWheel.reanchorPending || !m_ctrlSteerWheel.reanchorTriggerHeld) {
+        return;
+    }
+    activatePendingSteerWheelReanchor();
+}
+
+void InputConvertGame::reanchorSteerWheelToCurrentPos(int triggerKey, bool triggerIsMouse, bool releaseOnTriggerUp, bool releaseOnSteerUp, int delayMs)
+{
+    const int steerId = getTouchID(m_ctrlSteerWheel.touchKey);
+    if (steerId < 0) {
+        return;
+    }
+    if (m_steerWheelReanchorTimer && m_steerWheelReanchorTimer->isActive()) {
+        m_steerWheelReanchorTimer->stop();
+    }
+
+    m_ctrlSteerWheel.reanchorTriggerHeld = true;
+    m_ctrlSteerWheel.reanchorTriggerIsMouse = triggerIsMouse;
+    m_ctrlSteerWheel.reanchorTriggerKey = triggerKey;
+    m_ctrlSteerWheel.reanchorReleaseOnTriggerUp = releaseOnTriggerUp;
+    m_ctrlSteerWheel.reanchorReleaseOnSteerUp = releaseOnSteerUp;
+
+    const int clampedDelayMs = qBound(0, delayMs, 5000);
+    if (clampedDelayMs > 0 && m_steerWheelReanchorTimer) {
+        m_ctrlSteerWheel.reanchorPending = true;
+        m_ctrlSteerWheel.reanchored = false;
+        m_ctrlSteerWheel.activeCenterPos = QPointF();
+        m_steerWheelReanchorTimer->start(clampedDelayMs);
+        return;
+    }
+
+    m_ctrlSteerWheel.reanchorPending = true;
+    activatePendingSteerWheelReanchor();
+}
+
+void InputConvertGame::handleReanchorTriggerReleased(int triggerKey, bool triggerIsMouse)
+{
+    if (m_ctrlSteerWheel.reanchorPending
+        && m_ctrlSteerWheel.reanchorTriggerHeld
+        && m_ctrlSteerWheel.reanchorTriggerIsMouse == triggerIsMouse
+        && m_ctrlSteerWheel.reanchorTriggerKey == triggerKey) {
+        clearSteerWheelReanchorState();
+        return;
+    }
+
+    if (!m_ctrlSteerWheel.reanchored
+        || !m_ctrlSteerWheel.reanchorTriggerHeld
+        || m_ctrlSteerWheel.reanchorTriggerIsMouse != triggerIsMouse
+        || m_ctrlSteerWheel.reanchorTriggerKey != triggerKey) {
+        return;
+    }
+
+    m_ctrlSteerWheel.reanchorTriggerHeld = false;
+    if (!shouldReleaseReanchoredSteerWheel()) {
+        return;
+    }
+
+    if (m_ctrlSteerWheel.delayData.timer && m_ctrlSteerWheel.delayData.timer->isActive()) {
+        m_ctrlSteerWheel.delayData.timer->stop();
+    }
+    m_ctrlSteerWheel.delayData.queuePos.clear();
+    m_ctrlSteerWheel.delayData.queueTimer.clear();
+
+    const int steerId = getTouchID(m_ctrlSteerWheel.touchKey);
+    if (steerId >= 0) {
+        sendTouchUpEvent(steerId, m_ctrlSteerWheel.delayData.currentPos);
+        detachTouchID(m_ctrlSteerWheel.touchKey);
+    }
+    m_ctrlSteerWheel.touchKey = Qt::Key_unknown;
+    clearSteerWheelReanchorState();
 }
 
 void InputConvertGame::clearDragState()
@@ -755,7 +889,8 @@ void InputConvertGame::reloadRelativeLookConfigIfNeeded()
 }
 
 void InputConvertGame::getSteerWheelRecoveryQueue(const QPointF &start, const QPointF &target,
-                                                  QQueue<QPointF> &queuePos, QQueue<quint32> &queueTimer)
+                                                  QQueue<QPointF> &queuePos, QQueue<quint32> &queueTimer,
+                                                  bool directMode)
 {
     queuePos.clear();
     queueTimer.clear();
@@ -767,7 +902,11 @@ void InputConvertGame::getSteerWheelRecoveryQueue(const QPointF &start, const QP
         return;
     }
 
-    const double speedRate = (m_steerWheelRecoveryConfig.speed - 0.1) / 0.9; // normalized to 0~1
+    const double effectiveSpeed = directMode ? 1.0 : m_steerWheelRecoveryConfig.speed;
+    const double effectiveNoise = directMode ? 0.0 : m_steerWheelRecoveryConfig.noise;
+    const double effectiveFinalNoise = directMode ? 0.0 : m_steerWheelRecoveryConfig.finalNoise;
+
+    const double speedRate = (effectiveSpeed - 0.1) / 0.9; // normalized to 0~1
     const double distanceStep = 0.006 + speedRate * 0.022;                    // bigger step -> fewer points
 
     int pointCount = static_cast<int>(qCeil(distance / distanceStep));
@@ -789,11 +928,11 @@ void InputConvertGame::getSteerWheelRecoveryQueue(const QPointF &start, const QP
 
         // Hybrid model: middle points keep noise, tail points are forced to converge.
         if (i < pointCount - 1) {
-            pos.rx() += randomOffset(m_steerWheelRecoveryConfig.noise);
-            pos.ry() += randomOffset(m_steerWheelRecoveryConfig.noise);
+            pos.rx() += randomOffset(effectiveNoise);
+            pos.ry() += randomOffset(effectiveNoise);
         } else if (i == pointCount) {
-            pos.rx() += randomOffset(m_steerWheelRecoveryConfig.finalNoise);
-            pos.ry() += randomOffset(m_steerWheelRecoveryConfig.finalNoise);
+            pos.rx() += randomOffset(effectiveFinalNoise);
+            pos.ry() += randomOffset(effectiveFinalNoise);
         }
 
         points.enqueue(clampToUnitRect(pos));
@@ -820,9 +959,12 @@ void InputConvertGame::onSteerWheelTimer() {
     sendTouchMoveEvent(id, m_ctrlSteerWheel.delayData.currentPos);
 
     if(m_ctrlSteerWheel.delayData.queuePos.empty() && m_ctrlSteerWheel.delayData.pressedNum == 0) {
-        sendTouchUpEvent(id, m_ctrlSteerWheel.delayData.currentPos);
-        detachTouchID(m_ctrlSteerWheel.touchKey);
-        m_ctrlSteerWheel.touchKey = Qt::Key_unknown;
+        if (!m_ctrlSteerWheel.reanchored || shouldReleaseReanchoredSteerWheel()) {
+            sendTouchUpEvent(id, m_ctrlSteerWheel.delayData.currentPos);
+            detachTouchID(m_ctrlSteerWheel.touchKey);
+            m_ctrlSteerWheel.touchKey = Qt::Key_unknown;
+            clearSteerWheelReanchorState();
+        }
         return;
     }
 
@@ -836,7 +978,9 @@ void InputConvertGame::onSteerWheelTimer() {
 
 void InputConvertGame::processSteerWheel(const KeyMap::KeyMapNode &node, const QKeyEvent *from)
 {
-    reloadSteerWheelRecoveryConfigIfNeeded();
+    if (!node.data.steerWheel.directMode) {
+        reloadSteerWheelRecoveryConfigIfNeeded();
+    }
 
     int key = from->key();
     bool flag = from->type() == QEvent::KeyPress;
@@ -873,23 +1017,32 @@ void InputConvertGame::processSteerWheel(const KeyMap::KeyMapNode &node, const Q
         offset.rx() -= node.data.steerWheel.left.extendOffset;
     }
     m_ctrlSteerWheel.delayData.pressedNum = pressedNum;
-    const QPointF targetPos = node.data.steerWheel.centerPos + offset;
+    const QPointF baseCenter = m_ctrlSteerWheel.reanchored
+        ? m_ctrlSteerWheel.activeCenterPos
+        : node.data.steerWheel.centerPos;
+    const QPointF targetPos = clampToUnitRect(baseCenter + offset);
 
     // last key release and timer no active, active timer to detouch
     if (pressedNum == 0) {
-        if (m_ctrlSteerWheel.delayData.timer->isActive()) {
-            m_ctrlSteerWheel.delayData.timer->stop();
-        }
-        m_ctrlSteerWheel.delayData.queueTimer.clear();
-        m_ctrlSteerWheel.delayData.queuePos.clear();
+        if (!m_ctrlSteerWheel.reanchored || shouldReleaseReanchoredSteerWheel()) {
+            if (m_ctrlSteerWheel.delayData.timer->isActive()) {
+                m_ctrlSteerWheel.delayData.timer->stop();
+            }
+            m_ctrlSteerWheel.delayData.queueTimer.clear();
+            m_ctrlSteerWheel.delayData.queuePos.clear();
 
-        const int id = getTouchID(m_ctrlSteerWheel.touchKey);
-        if (id >= 0) {
-            sendTouchUpEvent(id, m_ctrlSteerWheel.delayData.currentPos);
+            const int id = getTouchID(m_ctrlSteerWheel.touchKey);
+            if (id >= 0) {
+                sendTouchUpEvent(id, m_ctrlSteerWheel.delayData.currentPos);
+            }
+            detachTouchID(m_ctrlSteerWheel.touchKey);
+            m_ctrlSteerWheel.touchKey = Qt::Key_unknown;
+            clearSteerWheelReanchorState();
+            return;
         }
-        detachTouchID(m_ctrlSteerWheel.touchKey);
-        m_ctrlSteerWheel.touchKey = Qt::Key_unknown;
-        return;
+        if (getTouchID(m_ctrlSteerWheel.touchKey) < 0) {
+            return;
+        }
     }
 
     // process steer wheel key event
@@ -910,7 +1063,8 @@ void InputConvertGame::processSteerWheel(const KeyMap::KeyMapNode &node, const Q
 
     getSteerWheelRecoveryQueue(m_ctrlSteerWheel.delayData.currentPos, targetPos,
                                m_ctrlSteerWheel.delayData.queuePos,
-                               m_ctrlSteerWheel.delayData.queueTimer);
+                               m_ctrlSteerWheel.delayData.queueTimer,
+                               node.data.steerWheel.directMode);
 
     if (!m_ctrlSteerWheel.delayData.queuePos.empty()) {
         const quint32 firstTimer = m_ctrlSteerWheel.delayData.queueTimer.empty()
@@ -1091,6 +1245,12 @@ bool InputConvertGame::processMouseClick(const QMouseEvent *from)
     }
 
     if (QEvent::MouseButtonPress == from->type() || QEvent::MouseButtonDblClick == from->type()) {
+        if (KeyMap::KMT_CLICK == node.type && node.data.click.reanchorSteerWheel) {
+            reanchorSteerWheelToCurrentPos(static_cast<int>(from->button()), true,
+                                           node.data.click.reanchorReleaseOnTriggerUp,
+                                           node.data.click.reanchorReleaseOnSteerUp,
+                                           node.data.click.reanchorDelayMs);
+        }
         int id = attachTouchID(from->button());
         sendTouchDownEvent(id, node.data.click.keyNode.pos);
         return true;
@@ -1099,6 +1259,9 @@ bool InputConvertGame::processMouseClick(const QMouseEvent *from)
         int id = getTouchID(from->button());
         sendTouchUpEvent(id, node.data.click.keyNode.pos);
         detachTouchID(from->button());
+        if (KeyMap::KMT_CLICK == node.type && node.data.click.reanchorSteerWheel) {
+            handleReanchorTriggerReleased(static_cast<int>(from->button()), true);
+        }
         return true;
     }
     return false;
@@ -1441,6 +1604,9 @@ void InputConvertGame::syncRemoteCursorStateForViewMode(bool relativeViewMode)
 
 void InputConvertGame::hideMouseCursor(bool hide)
 {
+    if (!qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        return;
+    }
     if (hide) {
 #ifdef QT_NO_DEBUG
         const QCursor cursor(Qt::BlankCursor);

@@ -2,10 +2,11 @@
     "keyMapNodes": [
         {
             "centerPos": {
-                "x": 0.507389,
-                "y": 0.727876
+                "x": 0.5,
+                "y": 0.7279
             },
             "comment": "移动方向盘",
+            "directMode": true,
             "downKey": "Key_S",
             "downOffset": 0.04,
             "leftKey": "Key_A",
@@ -23,76 +24,84 @@
                 "x": 0.753695,
                 "y": 0.810841
             },
+            "reanchorDelayMs": 200,
+            "reanchorReleaseOnSteerUp": true,
+            "reanchorReleaseOnTriggerUp": true,
+            "reanchorSteerWheel": true,
             "switchMap": false,
             "type": "KMT_CLICK"
         },
         {
-            "comment": "长按蓄力HA（空格备用）",
-            "key": "Key_Space",
+            "comment": "长按蓄力HA（左键备用）",
+            "key": "LeftButton",
             "pos": {
                 "x": 0.687192,
                 "y": 0.777655
             },
+            "reanchorDelayMs": 200,
+            "reanchorReleaseOnSteerUp": true,
+            "reanchorReleaseOnTriggerUp": true,
+            "reanchorSteerWheel": true,
             "switchMap": false,
             "type": "KMT_CLICK"
         },
         {
             "comment": "1号卡上划释放",
-            "dragSpeed": 0.9,
+            "dragSpeed": 0.3,
             "endPos": {
-                "x": 0.305419,
-                "y": 0.639381
+                "x": 0.315271,
+                "y": 0.846239
             },
             "key": "Key_1",
             "startDelay": 0,
             "startPos": {
-                "x": 0.307882,
-                "y": 0.902655
+                "x": 0.315271,
+                "y": 0.914823
             },
             "type": "KMT_DRAG"
         },
         {
             "comment": "2号卡上划释放",
-            "dragSpeed": 0.9,
+            "dragSpeed": 0.3,
             "endPos": {
-                "x": 0.5,
-                "y": 0.640487
+                "x": 0.509852,
+                "y": 0.845133
             },
             "key": "Key_2",
             "startDelay": 0,
             "startPos": {
-                "x": 0.517241,
-                "y": 0.903761
+                "x": 0.514778,
+                "y": 0.915929
             },
             "type": "KMT_DRAG"
         },
         {
             "comment": "3号卡上划释放",
-            "dragSpeed": 0.9,
+            "dragSpeed": 0.3,
             "endPos": {
-                "x": 0.684729,
-                "y": 0.640487
+                "x": 0.687192,
+                "y": 0.841814
             },
             "key": "Key_3",
             "startDelay": 0,
             "startPos": {
-                "x": 0.684729,
-                "y": 0.899336
+                "x": 0.687192,
+                "y": 0.914823
             },
             "type": "KMT_DRAG"
         },
         {
             "comment": "4号卡上划释放",
-            "dragSpeed": 0.9,
+            "dragSpeed": 0.3,
             "endPos": {
                 "x": 0.862069,
-                "y": 0.636062
+                "y": 0.841814
             },
             "key": "Key_4",
             "startDelay": 0,
             "startPos": {
-                "x": 0.864532,
-                "y": 0.893805
+                "x": 0.8621,
+                "y": 0.9127
             },
             "type": "KMT_DRAG"
         },
@@ -100,14 +109,14 @@
             "comment": "下划切属性1",
             "dragSpeed": 0.3,
             "endPos": {
-                "x": 0.8867,
-                "y": 0.984513
+                "x": 0.881773,
+                "y": 1
             },
             "key": "Key_E",
             "startDelay": 0,
             "startPos": {
-                "x": 0.889163,
-                "y": 0.931416
+                "x": 0.871921,
+                "y": 0.940265
             },
             "type": "KMT_DRAG"
         },
@@ -123,11 +132,13 @@
         },
         {
             "comment": "HS",
+            "dragSpeed": 0.8,
             "endPos": {
                 "x": 0.125616,
                 "y": 0.832965
             },
             "key": "Key_R",
+            "startDelay": 0,
             "startPos": {
                 "x": 0.133005,
                 "y": 0.926991
@@ -144,8 +155,23 @@
             "key": "Key_Q",
             "startDelay": 0,
             "startPos": {
-                "x": 0.320197,
+                "x": 0.330049,
                 "y": 0.94469
+            },
+            "type": "KMT_DRAG"
+        },
+        {
+            "comment": "4号卡上划释放",
+            "dragSpeed": 0.3,
+            "endPos": {
+                "x": 0.916256,
+                "y": 0.841814
+            },
+            "key": "Key_5",
+            "startDelay": 0,
+            "startPos": {
+                "x": 0.91133,
+                "y": 0.913717
             },
             "type": "KMT_DRAG"
         }

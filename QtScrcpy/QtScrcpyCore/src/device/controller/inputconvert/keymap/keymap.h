@@ -83,6 +83,10 @@ public:
             {
                 KeyNode keyNode;
                 bool switchMap = false;
+                bool reanchorSteerWheel = false;
+                bool reanchorReleaseOnTriggerUp = true;
+                bool reanchorReleaseOnSteerUp = false;
+                int reanchorDelayMs = 0;
             } click;
             struct
             {
@@ -96,6 +100,7 @@ public:
             {
                 QPointF centerPos = { 0.0, 0.0 };
                 KeyNode left, right, up, down;
+                bool directMode = false;
             } steerWheel;
             struct
             {

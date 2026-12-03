@@ -176,6 +176,17 @@ void KeyMap::loadKeyMap(const QString &json)
                 keyMapNode.data.click.keyNode.key = key.second;
                 keyMapNode.data.click.keyNode.pos = getItemPos(node, "pos");
                 keyMapNode.data.click.switchMap = getItemBool(node, "switchMap");
+                keyMapNode.data.click.reanchorSteerWheel = getItemBool(node, "reanchorSteerWheel");
+                const bool hasTriggerUp = node.contains("reanchorReleaseOnTriggerUp") && node.value("reanchorReleaseOnTriggerUp").isBool();
+                const bool hasSteerUp = node.contains("reanchorReleaseOnSteerUp") && node.value("reanchorReleaseOnSteerUp").isBool();
+                if (hasTriggerUp || hasSteerUp) {
+                    keyMapNode.data.click.reanchorReleaseOnTriggerUp = hasTriggerUp ? node.value("reanchorReleaseOnTriggerUp").toBool() : false;
+                    keyMapNode.data.click.reanchorReleaseOnSteerUp = hasSteerUp ? node.value("reanchorReleaseOnSteerUp").toBool() : false;
+                } else {
+                    keyMapNode.data.click.reanchorReleaseOnTriggerUp = true;
+                    keyMapNode.data.click.reanchorReleaseOnSteerUp = false;
+                }
+                keyMapNode.data.click.reanchorDelayMs = qBound(0, static_cast<int>(getItemDouble(node, "reanchorDelayMs")), 5000);
                 keyMapNode.data.click.keyNode.androidKey = static_cast<AndroidKeycode>(getItemDouble(node, "androidKey"));
 
                 // 【在这里插入代码】读取 alwaysActive 属性
@@ -277,6 +288,7 @@ void KeyMap::loadKeyMap(const QString &json)
                 keyMapNode.data.steerWheel.down = { downKey.first, downKey.second, QPointF(0, 0), QPointF(0, 0), getItemDouble(node, "downOffset") };
 
                 keyMapNode.data.steerWheel.centerPos = getItemPos(node, "centerPos");
+                keyMapNode.data.steerWheel.directMode = getItemBool(node, "directMode");
 
                 // --- 【新增代码 START】 ---
                 // 允许方向盘按键常驻（即使切出鼠标，松开 WASD 依然能触发停止移动）

@@ -63,6 +63,8 @@ public:
         bool supportsAlwaysActive = false;
         bool supportsPrimaryKey = false;
         bool supportsSwitchMap = false;
+        bool supportsReanchorSteerWheel = false;
+        bool supportsSteerDirectMode = false;
         bool supportsAndroidKey = false;
         bool supportsDirectionalKeys = false;
         bool supportsMouseMoveParams = false;
@@ -71,6 +73,11 @@ public:
         bool supportsClickMultiSteps = false;
         bool alwaysActive = false;
         bool switchMap = false;
+        bool reanchorSteerWheel = false;
+        bool reanchorReleaseOnTriggerUp = true;
+        bool reanchorReleaseOnSteerUp = false;
+        int reanchorDelayMs = 0;
+        bool steerDirectMode = false;
         QString primaryKey;
         QString leftKey;
         QString rightKey;
@@ -133,6 +140,10 @@ public:
     bool setComment(int nodeId, const QString &comment);
     bool setAlwaysActive(int nodeId, bool enabled);
     bool setSwitchMap(int nodeId, bool enabled);
+    bool setReanchorSteerWheel(int nodeId, bool enabled);
+    bool setReanchorReleaseConditions(int nodeId, bool releaseOnTriggerUp, bool releaseOnSteerUp);
+    bool setReanchorDelayMs(int nodeId, int delayMs);
+    bool setSteerWheelDirectMode(int nodeId, bool enabled);
     bool setAndroidKey(int nodeId, int androidKey);
     bool setKeyBinding(int nodeId, KeyBindingField field, const QString &jsonKey);
     bool setHandlePosition(int nodeId, HandleRole role, const QPointF &normalizedPos, int stepIndex = -1);

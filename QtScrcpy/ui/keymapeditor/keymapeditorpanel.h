@@ -82,6 +82,11 @@ private:
     QLineEdit *m_commentEdit = nullptr;
     QCheckBox *m_alwaysActiveCheck = nullptr;
     QCheckBox *m_switchMapCheck = nullptr;
+    QCheckBox *m_reanchorSteerWheelCheck = nullptr;
+    QCheckBox *m_reanchorReleaseOnTriggerUpCheck = nullptr;
+    QCheckBox *m_reanchorReleaseOnSteerUpCheck = nullptr;
+    QSpinBox *m_reanchorDelaySpin = nullptr;
+    QCheckBox *m_steerDirectModeCheck = nullptr;
 
     QLineEdit *m_primaryKeyEdit = nullptr;
     QPushButton *m_primaryRecordBtn = nullptr;

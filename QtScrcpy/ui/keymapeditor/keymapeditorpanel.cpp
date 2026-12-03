@@ -280,6 +280,24 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     m_switchMapCheck->setToolTip(tr("把当前节点作为切换映射用的开关。只有支持该属性的节点才会显示。"));
     m_formLayout->addRow(QString(), m_switchMapCheck);
 
+    m_reanchorSteerWheelCheck = new QCheckBox(tr("触发时重锚定方向盘中心"), propContainer);
+    m_reanchorSteerWheelCheck->setToolTip(tr("按下该点击键时，若方向盘处于激活状态，将方向盘临时中心重锚定到当前触点坐标（适用于走蓄期间全方向对称调整落点）。仅对当前脚本中的该节点生效。"));
+    m_formLayout->addRow(QString(), m_reanchorSteerWheelCheck);
+
+    m_reanchorReleaseOnTriggerUpCheck = new QCheckBox(tr("松开触发键时释放方向盘"), propContainer);
+    m_reanchorReleaseOnTriggerUpCheck->setToolTip(tr("仅勾选此项时，松开该触发键即释放方向盘触点（松开全部方向键期间保持按住并回到临时中心）；若与下方选项同时勾选，则需触发键与全部方向键均松开后才释放。"));
+    m_formLayout->addRow(QString(), m_reanchorReleaseOnTriggerUpCheck);
+
+    m_reanchorReleaseOnSteerUpCheck = new QCheckBox(tr("松开全部方向键时释放方向盘"), propContainer);
+    m_reanchorReleaseOnSteerUpCheck->setToolTip(tr("仅勾选此项时，松开全部方向键即释放方向盘触点；若与上方选项同时勾选，则需触发键与全部方向键均松开后才释放。若两项均取消勾选，运行时自动兜底为两者均松开后释放。"));
+    m_formLayout->addRow(QString(), m_reanchorReleaseOnSteerUpCheck);
+
+    m_reanchorDelaySpin = new QSpinBox(propContainer);
+    m_reanchorDelaySpin->setRange(0, 5000);
+    m_reanchorDelaySpin->setSingleStep(50);
+    m_reanchorDelaySpin->setToolTip(tr("触发键持续按住达到该毫秒数后，才执行方向盘中心重锚定并接管释放条件；设为 0 表示按下立即生效。若在延迟时间内提前松开触发键，则仅视作普通点按，不会中断方向键移动。"));
+    m_formLayout->addRow(tr("重锚定触发延迟 (ms)"), m_reanchorDelaySpin);
+
     m_formLayout->addRow(QStringLiteral("Primary Key"), makeRecordRow(m_primaryKeyEdit, m_primaryRecordBtn, QStringLiteral("Record")));
     m_formLayout->addRow(QStringLiteral("Left Key"), makeRecordRow(m_leftKeyEdit, m_leftRecordBtn, QStringLiteral("Record")));
     m_formLayout->addRow(QStringLiteral("Right Key"), makeRecordRow(m_rightKeyEdit, m_rightRecordBtn, QStringLiteral("Record")));
@@ -308,6 +326,10 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     m_formLayout->addRow(QStringLiteral("Right Offset"), m_rightOffsetSpin);
     m_formLayout->addRow(QStringLiteral("Up Offset"), m_upOffsetSpin);
     m_formLayout->addRow(QStringLiteral("Down Offset"), m_downOffsetSpin);
+
+    m_steerDirectModeCheck = new QCheckBox(tr("方向盘无噪声直达模式"), propContainer);
+    m_steerDirectModeCheck->setToolTip(tr("启用后该方向盘忽略全局 userdata.ini 的平滑与随机噪声配置，固定以最高速度与零噪声收敛到目标坐标。仅对当前脚本生效。"));
+    m_formLayout->addRow(QString(), m_steerDirectModeCheck);
 
     m_speedRatioXSpin = createDoubleSpinBox(propContainer, 0.001, 100.0, 3, 0.1);
     m_speedRatioYSpin = createDoubleSpinBox(propContainer, 0.001, 100.0, 3, 0.1);
@@ -487,6 +509,31 @@ KeymapEditorPanel::KeymapEditorPanel(QWidget *parent)
     connect(m_switchMapCheck, &QCheckBox::toggled, this, [this](bool checked) {
         if (m_document && m_selectedNodeId >= 0) {
             m_document->setSwitchMap(m_selectedNodeId, checked);
+        }
+    });
+    connect(m_reanchorSteerWheelCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_document && m_selectedNodeId >= 0) {
+            m_document->setReanchorSteerWheel(m_selectedNodeId, checked);
+        }
+    });
+    auto connectReanchorReleaseChanged = [this](bool) {
+        if (m_document && m_selectedNodeId >= 0) {
+            m_document->setReanchorReleaseConditions(
+                m_selectedNodeId,
+                m_reanchorReleaseOnTriggerUpCheck->isChecked(),
+                m_reanchorReleaseOnSteerUpCheck->isChecked());
+        }
+    };
+    connect(m_reanchorReleaseOnTriggerUpCheck, &QCheckBox::toggled, this, connectReanchorReleaseChanged);
+    connect(m_reanchorReleaseOnSteerUpCheck, &QCheckBox::toggled, this, connectReanchorReleaseChanged);
+    connect(m_reanchorDelaySpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, [this](int value) {
+        if (m_document && m_selectedNodeId >= 0) {
+            m_document->setReanchorDelayMs(m_selectedNodeId, value);
+        }
+    });
+    connect(m_steerDirectModeCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_document && m_selectedNodeId >= 0) {
+            m_document->setSteerWheelDirectMode(m_selectedNodeId, checked);
         }
     });
 
@@ -954,6 +1001,26 @@ void KeymapEditorPanel::refreshSelection()
         const QSignalBlocker switchMapBlocker(m_switchMapCheck);
         m_switchMapCheck->setChecked(info.switchMap);
     }
+    {
+        const QSignalBlocker reanchorBlocker(m_reanchorSteerWheelCheck);
+        m_reanchorSteerWheelCheck->setChecked(info.reanchorSteerWheel);
+    }
+    {
+        const QSignalBlocker triggerUpBlocker(m_reanchorReleaseOnTriggerUpCheck);
+        m_reanchorReleaseOnTriggerUpCheck->setChecked(info.reanchorReleaseOnTriggerUp);
+    }
+    {
+        const QSignalBlocker steerUpBlocker(m_reanchorReleaseOnSteerUpCheck);
+        m_reanchorReleaseOnSteerUpCheck->setChecked(info.reanchorReleaseOnSteerUp);
+    }
+    {
+        const QSignalBlocker reanchorDelayBlocker(m_reanchorDelaySpin);
+        m_reanchorDelaySpin->setValue(info.reanchorDelayMs);
+    }
+    {
+        const QSignalBlocker steerDirectBlocker(m_steerDirectModeCheck);
+        m_steerDirectModeCheck->setChecked(info.steerDirectMode);
+    }
 
     m_primaryKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.primaryKey));
     m_leftKeyEdit->setText(KeymapKeyCodec::displayStringForJsonKey(info.leftKey));
@@ -1030,6 +1097,17 @@ void KeymapEditorPanel::refreshPropertyVisibility(const KeymapEditorDocument::No
     setFormRowVisible(m_switchMapCheck, hasSelection && info.supportsSwitchMap);
     m_switchMapCheck->setEnabled(editable && info.supportsSwitchMap);
 
+    setFormRowVisible(m_reanchorSteerWheelCheck, hasSelection && info.supportsReanchorSteerWheel);
+    m_reanchorSteerWheelCheck->setEnabled(editable && info.supportsReanchorSteerWheel);
+
+    const bool showReanchorReleaseOptions = hasSelection && info.supportsReanchorSteerWheel && info.reanchorSteerWheel;
+    setFormRowVisible(m_reanchorReleaseOnTriggerUpCheck, showReanchorReleaseOptions);
+    setFormRowVisible(m_reanchorReleaseOnSteerUpCheck, showReanchorReleaseOptions);
+    setFormRowVisible(m_reanchorDelaySpin, showReanchorReleaseOptions);
+    m_reanchorReleaseOnTriggerUpCheck->setEnabled(editable && showReanchorReleaseOptions);
+    m_reanchorReleaseOnSteerUpCheck->setEnabled(editable && showReanchorReleaseOptions);
+    m_reanchorDelaySpin->setEnabled(editable && showReanchorReleaseOptions);
+
     setFormRowVisible(m_primaryKeyEdit->parentWidget(), hasSelection && info.supportsPrimaryKey);
     setFormRowVisible(m_leftKeyEdit->parentWidget(), hasSelection && info.supportsDirectionalKeys);
     setFormRowVisible(m_rightKeyEdit->parentWidget(), hasSelection && info.supportsDirectionalKeys);
@@ -1045,6 +1123,9 @@ void KeymapEditorPanel::refreshPropertyVisibility(const KeymapEditorDocument::No
     m_rightOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
     m_upOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
     m_downOffsetSpin->setEnabled(editable && info.supportsSteerOffsets);
+
+    setFormRowVisible(m_steerDirectModeCheck, hasSelection && info.supportsSteerDirectMode);
+    m_steerDirectModeCheck->setEnabled(editable && info.supportsSteerDirectMode);
 
     const bool showMouseMove = hasSelection && info.supportsMouseMoveParams;
     const bool showSmallEyesFields = showMouseMove && info.smallEyesEnabled;
